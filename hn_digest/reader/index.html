@@ -1,0 +1,138 @@
+<!doctype html>
+<html lang="en" data-digest="$digest_id" data-theme="adaptive" data-topic="general">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-$script_hash'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+  <title>Hacker News Digest · $date</title>
+  <style>$styles</style>
+</head>
+<body>
+  <header class="masthead">
+    <div class="identity">
+      <span class="brand-mark" aria-hidden="true">Y</span>
+      <div><strong>Hacker News Digest</strong>
+        <div class="edition"><time datetime="$date">$date</time>$preview</div>
+      </div>
+    </div>
+    <button class="reader-only counter" id="header-counter" data-action="index" aria-haspopup="dialog"></button>
+    <div class="toolbar reader-only">
+      <label class="sr-only" for="header-theme">Theme</label>
+      <select id="header-theme" data-pref="theme">
+        <option value="adaptive">Adaptive</option>
+        <option value="classic">Hacker News Classic</option>
+        <option value="editorial">Modern Editorial</option>
+        <option value="tech">Tech Dark</option>
+        <option value="paper">Paper / E-Reader</option>
+      </select>
+      <button data-action="dark" aria-pressed="false">Dark</button>
+      <button data-action="index" aria-haspopup="dialog">Index</button>
+      <button data-action="fullscreen" aria-pressed="false">Fullscreen</button>
+      <button data-action="help" aria-haspopup="dialog"><span aria-hidden="true">?</span><span class="sr-only">Keyboard shortcuts</span></button>
+    </div>
+    <button class="reader-only settings" data-action="settings" aria-haspopup="dialog">Settings</button>
+  </header>
+
+  <main id="deck" aria-label="Digest articles">
+$slides
+  </main>
+
+  <footer class="navigation reader-only" aria-label="Reading controls">
+    <button data-action="previous"><span aria-hidden="true">←</span> Previous</button>
+    <div class="progress-readout">
+      <button class="counter" id="footer-counter" data-action="index" aria-haspopup="dialog"></button>
+      <progress id="progress" aria-label="Digest progress" value="0" max="1"></progress>
+    </div>
+    <button data-action="next">Next <span aria-hidden="true">→</span></button>
+    <button class="focus-exit" data-action="focus">Exit Focus Mode</button>
+  </footer>
+  <div id="announcement" class="sr-only" role="status" aria-atomic="true"></div>
+
+  <dialog id="index" aria-labelledby="index-title">
+    <div class="dialog-heading">
+      <h2 id="index-title">Article index</h2>
+      <button data-action="close" aria-label="Close article index">Close</button>
+    </div>
+    <label for="search">Search titles and tags</label>
+    <input id="search" type="search" autofocus>
+    <div class="index-tools">
+      <div class="jump">
+        <label for="number">Article number</label>
+        <input id="number" type="number" min="1" step="1" inputmode="numeric">
+        <button data-action="jump">Go</button>
+      </div>
+      <label class="check"><input id="bookmarked" type="checkbox"> Bookmarks only</label>
+    </div>
+    <p id="no-results" role="status" hidden>No matching articles.</p>
+    <ol id="index-list"></ol>
+  </dialog>
+
+  <dialog id="settings" aria-labelledby="settings-title">
+    <div class="dialog-heading">
+      <h2 id="settings-title">Reader settings</h2>
+      <button data-action="close" aria-label="Close reader settings">Close</button>
+    </div>
+    <div class="preferences">
+      <label>Theme
+        <select data-pref="theme">
+          <option value="adaptive">Adaptive</option>
+          <option value="classic">Hacker News Classic</option>
+          <option value="editorial">Modern Editorial</option>
+          <option value="tech">Tech Dark</option>
+          <option value="paper">Paper / E-Reader</option>
+        </select>
+      </label>
+      <label>Font size
+        <select data-pref="size">
+          <option value="small">Small</option>
+          <option value="default">Default</option>
+          <option value="large">Large</option>
+          <option value="extra">Extra large</option>
+        </select>
+      </label>
+      <label class="check"><input type="checkbox" data-pref="animations"> Animate navigation</label>
+    </div>
+    <div class="dialog-actions">
+      <button data-action="dark" aria-pressed="false">Dark Mode</button>
+      <button data-action="focus">Focus Mode</button>
+      <button data-action="fullscreen" aria-pressed="false">Fullscreen</button>
+      <button data-action="index" aria-haspopup="dialog">Article index</button>
+      <button data-action="help" aria-haspopup="dialog">Keyboard shortcuts</button>
+    </div>
+  </dialog>
+
+  <dialog id="help" aria-labelledby="help-title">
+    <div class="dialog-heading">
+      <h2 id="help-title">Keyboard shortcuts</h2>
+      <button data-action="close" aria-label="Close keyboard shortcuts">Close</button>
+    </div>
+    <dl class="shortcut-list">
+      <dt><kbd>←</kbd> / <kbd>Shift</kbd> + <kbd>Space</kbd></dt><dd>Previous article</dd>
+      <dt><kbd>→</kbd> / <kbd>Space</kbd></dt><dd>Next article</dd>
+      <dt><kbd>↑</kbd> / <kbd>↓</kbd></dt><dd>Scroll the current article</dd>
+      <dt><kbd>Home</kbd> / <kbd>End</kbd></dt><dd>First article / last section</dd>
+      <dt><kbd>F</kbd></dt><dd>Toggle fullscreen</dd>
+      <dt><kbd>Esc</kbd></dt><dd>Exit fullscreen, Focus Mode, or a dialog</dd>
+      <dt><kbd>T</kbd></dt><dd>Cycle themes</dd>
+      <dt><kbd>D</kbd></dt><dd>Toggle Dark Mode</dd>
+      <dt><kbd>O</kbd></dt><dd>Open original source</dd>
+      <dt><kbd>H</kbd></dt><dd>Open HN discussion</dd>
+      <dt><kbd>G</kbd></dt><dd>Open article index</dd>
+      <dt><kbd>?</kbd></dt><dd>Show shortcuts</dd>
+    </dl>
+  </dialog>
+
+  <dialog id="share" aria-labelledby="share-title">
+    <div class="dialog-heading">
+      <h2 id="share-title">Share original source</h2>
+      <button data-action="close" aria-label="Close share dialog">Close</button>
+    </div>
+    <label for="share-url">Article URL</label>
+    <input id="share-url" type="url" readonly>
+    <p id="share-status" role="status"></p>
+    <button data-action="copy">Copy link</button>
+  </dialog>
+
+  <script>$script</script>
+</body>
+</html>

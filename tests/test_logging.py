@@ -181,6 +181,7 @@ def test_complete_dry_run_logs_story_progress_usage_files_and_outcome(
 ):
     monkeypatch.setenv("LITELLM_LOCAL_MODEL_COST_MAP", "True")
     monkeypatch.setenv("STORY_LIMIT", "2")
+    monkeypatch.delenv("OUTPUT_FORMAT", raising=False)
     import litellm
 
     stories = [
@@ -239,7 +240,8 @@ def test_complete_dry_run_logs_story_progress_usage_files_and_outcome(
         "of which thinking tokens: 50",
         "reported total tokens: 300",
         "Summary ready",
-        "EPUB saved",
+        "output format: html",
+        "HTML reader saved",
         "Email skipped",
         "Digest completed successfully",
         "Run report saved",

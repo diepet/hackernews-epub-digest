@@ -25,31 +25,50 @@ def read_report(path):
     return json.loads((path / "run-report.json").read_text())
 
 
-def test_preview_builds_book_without_ai_or_email(monkeypatch, tmp_path, sources):
+@pytest.mark.parametrize(
+    ("value", "expected"), [(None, "html"), ("  ", "html"), ("html", "html"), (" EPUB ", "epub")]
+)
+def test_preview_builds_selected_format_without_ai_or_email(
+    monkeypatch, tmp_path, sources, value, expected
+):
+    if value is None:
+        monkeypatch.delenv("OUTPUT_FORMAT", raising=False)
+    else:
+        monkeypatch.setenv("OUTPUT_FORMAT", value)
     ai = MagicMock(side_effect=AssertionError("AI must not be called"))
     email = MagicMock(side_effect=AssertionError("Email must not be sent"))
     monkeypatch.setattr(pipeline, "summarize_article", ai)
     monkeypatch.setattr(pipeline, "send_email", email)
-    assert pipeline.run_digest(Config(), tmp_path, dry_run=False, no_llm=True) == 0
+    assert main(["--no-llm", "--output-dir", str(tmp_path)]) == 0
     report = read_report(tmp_path)
     assert report["extracted"] == 2
     assert report["summarized"] == 0
     assert not report["email_sent"]
-    assert (tmp_path / report["epub"]).exists()
+    assert report["output_format"] == expected
+    path = tmp_path / report["output_file"]
+    assert path.suffix == f".{expected}"
+    assert path.read_bytes().startswith(b"<!doctype html>" if expected == "html" else b"PK")
     ai.assert_not_called()
     email.assert_not_called()
 
 
-def test_all_sources_fail_with_report_and_no_email(monkeypatch, tmp_path, sources):
+@pytest.mark.parametrize("output_format", ["html", "epub"])
+def test_all_sources_fail_with_report_and_no_email(monkeypatch, tmp_path, sources, output_format):
     monkeypatch.setattr(
         pipeline, "fetch_article_text", MagicMock(side_effect=FetchError("blocked"))
     )
     email = MagicMock()
     monkeypatch.setattr(pipeline, "send_email", email)
     with pytest.raises(RuntimeError, match="No usable stories"):
-        pipeline.run_digest(Config(), tmp_path, dry_run=False, no_llm=True)
+        pipeline.run_digest(
+            Config(output_format=output_format), tmp_path, dry_run=False, no_llm=True
+        )
     assert read_report(tmp_path)["status"] == "failed"
     assert len(read_report(tmp_path)["errors"]) == 2
+    if output_format == "html":
+        assert "Other Articles" in next(tmp_path.glob("*.html")).read_text()
+    else:
+        assert not list(tmp_path.glob("*.epub"))
     email.assert_not_called()
 
 
@@ -63,7 +82,7 @@ def test_single_blocked_site_keeps_digest_useful(monkeypatch, tmp_path, sources)
     assert read_report(tmp_path)["status"] == "partial"
 
 
-def test_delivery_failure_is_failure_and_epub_is_retained(monkeypatch, tmp_path, sources):
+def test_delivery_failure_is_failure_and_digest_is_retained(monkeypatch, tmp_path, sources):
     monkeypatch.setattr(pipeline, "summarize_article", lambda *args: "A useful summary.")
     monkeypatch.setattr(
         pipeline, "send_email", MagicMock(side_effect=smtplib.SMTPException("secret detail"))
@@ -73,7 +92,7 @@ def test_delivery_failure_is_failure_and_epub_is_retained(monkeypatch, tmp_path,
     report = read_report(tmp_path)
     assert not report["email_sent"]
     assert report["status"] == "failed"
-    assert (tmp_path / report["epub"]).exists()
+    assert (tmp_path / report["output_file"]).exists()
     assert "secret detail" not in json.dumps(report)
 
 
@@ -134,6 +153,15 @@ def test_cli_failure_returns_nonzero(monkeypatch, tmp_path):
     monkeypatch.setenv("LLM_MODEL", "test")
     monkeypatch.setattr("hn_digest.cli.run_digest", MagicMock(side_effect=RuntimeError("failure")))
     assert main(["--dry-run", "--output-dir", str(tmp_path)]) == 1
+
+
+def test_cli_rejects_unknown_output_format_before_processing(monkeypatch, tmp_path, capsys):
+    monkeypatch.setenv("OUTPUT_FORMAT", "pdf")
+    pipeline_run = MagicMock()
+    monkeypatch.setattr("hn_digest.cli.run_digest", pipeline_run)
+    assert main(["--no-llm", "--output-dir", str(tmp_path)]) == 1
+    assert "OUTPUT_FORMAT must be one of: html, epub" in capsys.readouterr().out
+    pipeline_run.assert_not_called()
 
 
 def test_cli_reports_actionable_rate_configuration_error(monkeypatch, tmp_path, capsys):

@@ -1,7 +1,7 @@
 [project]
 name = "hackernews-epub-digest"
 version = "0.2.0"
-description = "Build and email an EPUB digest of Hacker News with article summaries."
+description = "Build and email interactive HTML and EPUB digests of Hacker News."
 readme = "README.md"
 requires-python = ">=3.12,<3.15"
 dependencies = [

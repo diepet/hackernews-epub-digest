@@ -1,4 +1,4 @@
-"""EPUB rendering and SMTP delivery. Errors propagate to the caller."""
+"""Shared article formatting, EPUB rendering, and SMTP delivery."""
 
 import datetime as dt
 import re
@@ -33,6 +33,10 @@ class Article:
     story: Story
     text: str
     status: str
+
+
+def digest_identifier(now: dt.datetime) -> str:
+    return f"hn-digest-{now:%Y%m%dT%H%M%SZ}-{uuid.uuid4().hex[:8]}"
 
 
 def prepare_summary_markdown(text: str) -> str:
@@ -132,7 +136,7 @@ def create_epub(
     now = dt.datetime.now(dt.UTC)
     edition = now.date().isoformat()
     book = epub.EpubBook()
-    identifier = f"hn-digest-{now:%Y%m%dT%H%M%SZ}-{uuid.uuid4().hex[:8]}"
+    identifier = digest_identifier(now)
     book.set_identifier(identifier)
     book.set_title(f"Hacker News Daily ({config.target_language}) - {edition}")
     book.set_language(config.language_code)
@@ -227,11 +231,16 @@ def create_epub(
 
 def send_email(path: Path, config: Config) -> None:
     started = time.monotonic()
+    format_name, maintype, subtype = {
+        ".html": ("HTML", "text", "html"),
+        ".epub": ("EPUB", "application", "epub+zip"),
+    }[path.suffix]
     log.info(
-        "Preparing EPUB email attachment",
+        "Preparing digest email attachment",
         stage="Email",
         filename=path.name,
         size_bytes=path.stat().st_size,
+        output_format=format_name,
     )
     sender = config.smtp_sender_email or config.smtp_user
     message = EmailMessage()
@@ -240,9 +249,13 @@ def send_email(path: Path, config: Config) -> None:
     message["Date"] = formatdate(localtime=False)
     message["Message-ID"] = make_msgid()
     message["Subject"] = f"Hacker News Digest - {dt.datetime.now(dt.UTC).date()}"
-    message.set_content("Your daily Hacker News digest is attached as an EPUB.")
+    message.set_content(f"Your daily Hacker News digest is attached in {format_name} format.")
     message.add_attachment(
-        path.read_bytes(), maintype="application", subtype="epub+zip", filename=path.name
+        path.read_bytes(),
+        maintype=maintype,
+        subtype=subtype,
+        filename=path.name,
+        **({"params": {"charset": "utf-8"}} if maintype == "text" else {}),
     )
     context = ssl.create_default_context()
     log.info(

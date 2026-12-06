@@ -11,13 +11,21 @@ import structlog
 
 from hn_digest.config import DEFAULT_SYSTEM_PROMPT, Config
 from hn_digest.fetching import FetchError, fetch_article_text, get_top_stories, make_session
+from hn_digest.html_reader import create_html
 from hn_digest.llm import ModelError, SummaryError, summarize_article
 from hn_digest.logging_config import safe_url
 from hn_digest.publishing import Article, create_epub, send_email, summary_body_word_count
 from hn_digest.throttling import RateLimiter
 
 log = structlog.get_logger(__name__)
-STAGES = {"hn_api": "HN", "scrape": "Source", "summary": "LLM", "epub": "EPUB", "smtp": "Email"}
+STAGES = {
+    "hn_api": "HN",
+    "scrape": "Source",
+    "summary": "LLM",
+    "html": "HTML",
+    "epub": "EPUB",
+    "smtp": "Email",
+}
 
 
 def failure_reason(error: Exception) -> str:
@@ -49,6 +57,7 @@ def run_digest(config: Config, output_dir: Path, *, dry_run: bool, no_llm: bool)
     report = {
         "started_at": dt.datetime.now(dt.UTC).isoformat(),
         "mode": mode,
+        "output_format": config.output_format,
         "requested": config.story_limit,
         "fetched": 0,
         "extracted": 0,
@@ -64,6 +73,7 @@ def run_digest(config: Config, output_dir: Path, *, dry_run: bool, no_llm: bool)
         mode=mode,
         requested=config.story_limit,
         language=config.target_language,
+        output_format=config.output_format,
     )
     log.info(
         "Source settings",
@@ -225,11 +235,18 @@ def run_digest(config: Config, output_dir: Path, *, dry_run: bool, no_llm: bool)
                     )
                     log.debug("Summary text preview", stage="LLM", preview=summary[:600])
                     articles.append(Article(story, summary, "summary"))
-        if not (report["extracted"] if no_llm else report["summarized"]):
+        usable = report["extracted"] if no_llm else report["summarized"]
+        if not usable and (config.output_format == "epub" or not articles):
             raise FetchError("No usable stories: check the source and provider errors")
-        stage = "epub"
-        path = create_epub(articles, output_dir, config, preview=no_llm)
-        report["epub"] = path.name
+        stage = config.output_format
+        renderer = create_html if stage == "html" else create_epub
+        path = renderer(articles, output_dir, config, preview=no_llm)
+        report["output_file"] = path.name
+        if stage == "epub":
+            report["epub"] = path.name
+        if not usable:
+            stage = "scrape" if no_llm or not report["extracted"] else "summary"
+            raise FetchError("No usable stories: check the source and provider errors")
         if not (dry_run or no_llm):
             stage = "smtp"
             send_email(path, config)

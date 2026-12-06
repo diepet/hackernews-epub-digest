@@ -13,9 +13,11 @@ from hn_digest.pipeline import run_digest
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Build and email a Hacker News EPUB digest.")
+    parser = argparse.ArgumentParser(
+        description="Build and email a Hacker News HTML or EPUB digest."
+    )
     parser.add_argument(
-        "--dry-run", action="store_true", help="Use AI and write an EPUB without email"
+        "--dry-run", action="store_true", help="Use AI and save the digest without email"
     )
     parser.add_argument(
         "--no-llm", action="store_true", help="Preview source excerpts without AI or email"

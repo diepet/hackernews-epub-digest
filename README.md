@@ -1,12 +1,12 @@
-# Hacker News EPUB Digest
+# Hacker News Digest
 
 **The key messages from Hacker News, ready for your next reading break.**
 
-Turn the current top Hacker News stories into a compact EPUB in your preferred language. Each chapter highlights an article's main point and a few essential takeaways, with links to the original source and the HN discussion. Read it in an EPUB app, email it to yourself, or send it to your e-reader.
+Turn the top Hacker News stories into a digest in your preferred language. Open the **interactive HTML reader** in your browser, or generate an **EPUB** for your e-reader. Each article highlights the central idea, key messages, and context, with links to the source and HN discussion.
 
 Run it on a schedule in **your own GitHub account**, or generate a digest locally.
 
-[GitHub setup](#run-with-github-actions) · [Local setup](#run-locally) · [Configuration](#configuration-reference) · [Custom prompts](#customize-the-summaries) · [Troubleshooting](#troubleshooting)
+[HTML reader](#interactive-html-reader) · [GitHub setup](#run-with-github-actions) · [Local setup](#run-locally) · [Configuration](#configuration-reference) · [Custom prompts](#customize-the-summaries) · [Troubleshooting](#troubleshooting)
 
 ---
 
@@ -16,17 +16,52 @@ Run it on a schedule in **your own GitHub account**, or generate a digest locall
 flowchart LR
     HN["HN top stories"] --> Source["Extract readable text"]
     Source --> AI["Summarize key messages"]
-    AI --> EPUB["Build EPUB"]
-    EPUB --> Email["Email to you or your reader"]
+    AI --> HTML["Interactive HTML"]
+    AI --> EPUB["EPUB"]
+    HTML --> Email["Download or email"]
+    EPUB --> Email
 ```
 
 - **A two-speed reading guide.** The default prompt provides tags, a central idea, distinct key messages, and brief context: a quick scan followed by enough detail for a one-minute read.
 - **Your language and model.** Choose the summary language and a model supported by [LiteLLM](https://docs.litellm.ai/docs/providers).
 - **Several source formats.** HTML articles, text PDFs, plain text, GitHub READMEs, and HN self posts such as Ask HN.
 - **Visible progress.** Readable logs show every stage; each run also produces a detailed report and, in Actions, a result table.
-- **Flexible delivery.** Generate a downloadable EPUB, preview real AI summaries, or send the finished digest through SMTP.
+- **Flexible delivery.** Download the digest, preview AI summaries, or send either format through SMTP.
 
 The default edition contains **30 stories in Italian**. Every run reads the current HN top ranking; it is not restricted to stories published in the last 24 hours, and stories can reappear in later editions.
+
+## Interactive HTML reader
+
+Download the `.html` file and open it directly in a modern browser. All articles, styles, and controls are embedded. Reading, navigation, index search, and bookmarks work offline. The original source and HN discussion links open external pages.
+
+<a href="docs/reader-desktop.png"><img src="docs/reader-desktop.png" width="72%" alt="Desktop reader with key messages on the left and context on the right"></a>
+<a href="docs/reader-mobile.png"><img src="docs/reader-mobile.png" width="22%" alt="Mobile reader showing vertically stacked sections"></a>
+
+- **Desktop and landscape tablets.** One article per slide. The central idea and key messages sit to the left of the context and details.
+- **Phones and narrower tablets.** Sections stack in reading order. Swipe sideways between articles and scroll vertically within a long article. Previous and Next work on all screen sizes.
+- **Article index.** Click the article counter or choose **Index** to search titles and tags, jump by article number, or filter bookmarks. **Other Articles** is the final entry when there are unavailable stories.
+- **Themes and appearance.** Adaptive uses tag-based accents on a neutral background. Choose Hacker News Classic, Modern Editorial, Tech Dark, or Paper / E-Reader from the theme selector. Use Dark Mode to set the appearance separately.
+- **Reading controls.** Open **Settings** for four font sizes, animation preferences, and Focus Mode. Fullscreen expands the reader when the browser permits it and uses Focus Mode when it cannot. **Share** opens your device's share sheet when available or offers a copyable source link.
+- **Local preferences.** The reader saves the last article per edition, bookmarks by HN item ID, and visual settings when browser storage is available.
+
+Open the downloaded file in a browser if a mail or file preview blocks scripts. Local file storage can vary by browser, and settings or bookmarks may stay with an individual file. Some browsers also restrict fullscreen, sharing, and clipboard access for local files. The share dialog leaves the URL selectable for manual copying. See the browser documentation for [local storage](https://developer.mozilla.org/en-US/docs/Web/API/Window/localStorage), [fullscreen](https://developer.mozilla.org/en-US/docs/Web/API/Element/requestFullscreen), and [Web Share](https://developer.mozilla.org/en-US/docs/Web/API/Navigator/share).
+
+### Keyboard shortcuts
+
+| Key | Action |
+| --- | --- |
+| ← or Shift + Space | Previous article |
+| → or Space | Next article |
+| ↑ / ↓ | Scroll within the current article |
+| Home / End | First article / last section |
+| F | Toggle fullscreen |
+| Esc | Close a dialog or exit fullscreen or Focus Mode |
+| T | Cycle themes |
+| D | Toggle Dark Mode |
+| O | Open the original source |
+| H | Open the HN discussion |
+| G | Open the article index |
+| ? | Show keyboard shortcuts |
 
 ## Run with GitHub Actions
 
@@ -46,15 +81,15 @@ Open **Settings → Secrets and variables → Actions → Variables → New repo
 
 Enter values directly, without quotes. Keep any other settings at their defaults for now.
 
-### 2. Build your first EPUB
+### 2. Build your first digest
 
 Open **Actions** in your fork and enable workflows if GitHub asks. Select **Daily HN Digest**, enable it if disabled, then choose **Run workflow → your default branch → Run workflow**. GitHub documents these controls in [Manually running a workflow](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/manually-run-a-workflow).
 
 When the run finishes:
 
 1. Open the run's **Summary** to see the result and per-story table.
-2. Under **Artifacts**, download `hn-digest-<run-id>`.
-3. Unzip it and open the `.epub` file in an EPUB reader.
+2. Under **Artifacts**, download `hn-digest-<format>-<run-id>`.
+3. Unzip it and open the `.html` file in your browser. For EPUB, open the `.epub` file in an e-reader app.
 
 This first preview contains extracted source text in its original language. It needs **no credentials** and sends **no email**.
 
@@ -64,7 +99,7 @@ Under **Settings → Secrets and variables → Actions → Secrets → New repos
 
 The default `LLM_MODEL` is `gemini/gemini-3.5-flash-lite`. Confirm that this model is available to your provider account, or set `LLM_MODEL` under **Variables** to a model you can access. For another provider, use its corresponding secret from the [provider table](#model-provider-credentials).
 
-Change the repository variable `RUN_MODE` to `dry-run`, then run **Daily HN Digest** again. Download the EPUB and check the summaries. This mode **uses your provider quota and may incur provider charges**, but sends no email.
+Change the repository variable `RUN_MODE` to `dry-run`, then run **Daily HN Digest** again. Download the digest and check the summaries. This mode **uses your provider quota and may incur provider charges**, but sends no email.
 
 ### 4. Configure email and start delivery
 
@@ -85,7 +120,7 @@ Add these repository **Secrets**:
 
 Change `RUN_MODE` to `deliver` and `STORY_LIMIT` to your desired edition size, such as `30`. Run the workflow once to verify SMTP submission. Future scheduled runs use these same settings.
 
-> **Settings are environment variables only.** Use repository **Variables** for application preferences and **Secrets** for the credentials and email settings listed above. The workflow has no manual configuration fields, and it does not load a local `.env` file.
+**Output format.** Set the repository variable `OUTPUT_FORMAT` to `html` or `epub`. Unset or blank uses HTML. Scheduled runs and runs started from **Run workflow** use the same repository variables. Set credentials and email settings in **Secrets**. A local `.env` file applies only to local runs.
 
 ### Schedule and run modes
 
@@ -122,11 +157,14 @@ cd hackernews-epub-digest
 uv sync --locked
 ```
 
-Try source extraction and EPUB generation immediately, without credentials:
+Generate either format from source excerpts without credentials:
 
 ```bash
-uv run --frozen python main.py --no-llm
+OUTPUT_FORMAT=html uv run --frozen python main.py --no-llm
+OUTPUT_FORMAT=epub uv run --frozen python main.py --no-llm
 ```
+
+You can omit `OUTPUT_FORMAT=html` to use the default. With a local `.env`, set the format there or export it in the shell.
 
 For summaries and email, copy the example and edit the values in your editor:
 
@@ -137,10 +175,10 @@ cp .env.example .env
 Replace the API-key and email placeholders, then choose a command:
 
 ```bash
-# Real AI summaries; save the EPUB without sending email.
+# Generate AI summaries and save the selected format without email.
 uv run --frozen --env-file .env python main.py --dry-run
 
-# Real AI summaries; generate and email the EPUB.
+# Generate AI summaries, save the digest, and email it as an attachment.
 uv run --frozen --env-file .env python main.py
 ```
 
@@ -148,8 +186,8 @@ uv reads `.env` only when `--env-file .env` is supplied. You can also set enviro
 
 | CLI option | Effect |
 | --- | --- |
-| `--no-llm` | Extract sources and generate an EPUB; always disables AI and email. |
-| `--dry-run` | Generate real AI summaries and an EPUB; disables email. |
+| `--no-llm` | Extract sources and generate a digest without AI or email. |
+| `--dry-run` | Generate AI summaries and save the digest without email. |
 | `--output-dir PATH` | Write generated files to another directory instead of `output/`. |
 
 `RUN_MODE` is a **GitHub workflow setting**. Local runs select their mode with these CLI options.
@@ -166,6 +204,7 @@ These are repository **Variables** in GitHub Actions.
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
+| `OUTPUT_FORMAT` | `html` | Generate `html` or `epub`. Whitespace and case are normalized. |
 | `LLM_MODEL` | `gemini/gemini-3.5-flash-lite` | LiteLLM model identifier, including the provider prefix. |
 | `TARGET_LANGUAGE` | `Italian` | Summary language, as a name or language tag, e.g. `English`, `German`, or `en-US`. |
 | `STORY_LIMIT` | `30` | Number of stories to request, from 1 to 50. |
@@ -276,28 +315,29 @@ Remove `LLM_SYSTEM_PROMPT`, or leave it blank, to use the built-in default. **An
 By default, console logs show readable UTC timestamps, the processing stage, and the current story number:
 
 ```text
-15:47:41 INFO    [Run] Starting Hacker News digest | mode: delivery | requested stories: 30 | language: Italian
+15:47:41 INFO    [Run] Starting Hacker News digest | mode: delivery | requested stories: 30 | language: Italian | output format: html
 15:47:42 INFO    [Story 1/30] Processing story | title: A new database engine
 15:47:42 INFO    [Source] [Story 1/30] Readable source ready | characters: 7,940 | words: 1,350 | elapsed: 0.34s
 15:47:48 INFO    [LLM] [Story 1/30] Provider response received | elapsed: 5.70s | input tokens: 2,100 | generated tokens: 900 | reported total tokens: 3,000
 ```
 
-Logs cover story selection, downloads, extraction methods, source sizes, AI attempts, reported usage, throttling, EPUB creation, and SMTP submission. The last summary shows counts, failures, elapsed time, and email status. API keys, passwords, and configured mail addresses are redacted from console logs; `DEBUG` includes short content previews.
+Logs cover story selection, downloads, extraction methods, source sizes, AI attempts, reported usage, throttling, digest format and file path, and SMTP submission. The last summary shows counts, failures, elapsed time, and email status. API keys, passwords, and configured mail addresses are redacted from console logs; `DEBUG` includes short content previews.
 
-The report distinguishes total summary words from body words when the built-in prompt is used, and records editorial warnings per story. Actions marks these stories with **review summary** and shows the number needing review. EPUB rendering puts bold section labels in their own paragraphs, converts key messages into actual bullet lists, and places each bullet's explanation on a new line after its bold label. An embedded stylesheet adds paragraph and list spacing without fixing the reader's font or font size.
+The report distinguishes total summary words from body words when the built-in prompt is used, and records editorial warnings per story. Actions marks these stories with **review summary** and shows the number needing review. Both formats render key messages as bullet lists and put each explanation on a new line after its bold label.
 
 **Reserved token budget** is a local estimate plus the output allowance, not billed usage. **Reported total tokens** comes from the provider; missing usage remains unreported. When available, thinking tokens are shown as a subset of generated tokens.
 
 | Output | Where to find it | Contents |
 | --- | --- | --- |
+| Interactive HTML | `output/hn-digest-<edition-id>.html` | Offline reader with embedded styles, scripts, and content. |
 | EPUB | `output/hn-digest-<edition-id>.epub` | Table of contents, article summaries, source and discussion links. |
 | Run report | `output/run-report.json` | Overall result, per-story statuses and sizes, timings, safe error reasons, and AI usage. |
 | Actions summary | The workflow run's Summary page | Outcome, counts, and per-story result table. |
-| Actions artifact | `hn-digest-<run-id>` on the run page | Generated files, retained for seven days. |
+| Actions artifact | `hn-digest-<format>-<run-id>` on the run page | Generated files, retained for seven days. A report-only artifact uses `report` in place of the format. |
 
-Local EPUB editions accumulate; `run-report.json` is replaced on each run. Use `--output-dir PATH` to keep separate runs together in another directory.
+Local digest editions accumulate; `run-report.json` is replaced on each run. Use `--output-dir PATH` to keep separate runs together in another directory.
 
-**“Email accepted by SMTP” confirms submission to the mail server.** Check your inbox or device to confirm arrival. If SMTP fails after EPUB creation, the book remains available locally or in the Actions artifact. SMTP submission is not retried automatically, to avoid duplicate messages.
+**“Email accepted by SMTP” confirms submission to the mail server.** Check your inbox or device to confirm arrival. If SMTP fails after the digest is created, the file remains available locally or in the Actions artifact. SMTP submission is not retried automatically, to avoid duplicate messages.
 
 ## Troubleshooting
 
@@ -329,8 +369,9 @@ HTML extraction keeps explanatory text inside forms, discards hidden templates a
 | --- | --- |
 | Some sources are unreadable | A partial digest can be produced; this alone does not fail the process. |
 | Some AI summaries fail after retries | Available summaries can still be delivered, but the process exits with an error. |
-| No usable stories, a fatal model/quota error, or EPUB creation failure | The run fails. |
-| SMTP delivery fails | The run fails; an already-created EPUB is retained. |
+| No usable stories | The run fails without sending email. If stories were fetched, HTML keeps their links in **Other Articles**. |
+| A fatal model/quota error or digest creation failure | The run fails. |
+| SMTP delivery fails | The run fails; the generated file is retained. |
 
 Inspect the failed stage in the logs and the report when one was generated. In Actions, also check the summary and artifact, even if the run is red.
 
@@ -346,6 +387,13 @@ uv run --frozen pytest -q
 ```
 
 Tests use synthetic HTML/PDF inputs and mocked external services. The [Checks workflow](.github/workflows/checks.yaml) runs these offline checks on pushes and pull requests. Use `--no-llm` for a separate live scraping check.
+
+For optional desktop and mobile browser checks, use Node.js with Playwright and Chromium available. Set `PLAYWRIGHT_MODULE` to an existing Playwright installation if it is outside this checkout, and `CHROME_BIN` to use an installed Chrome binary.
+
+```bash
+uv run --frozen python -m tests.reader_fixture output/browser-test
+node tests/reader_browser.cjs "$(ls -t output/browser-test/hn-digest-*.html | head -1)"
+```
 
 To update dependencies:
 

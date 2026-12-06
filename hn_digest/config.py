@@ -226,10 +226,16 @@ class Config:
     smtp_password: str = field(default="", repr=False)
     smtp_sender_email: str = field(default="", repr=False)
     publish_email: str = field(default="", repr=False)
+    output_format: str = "html"
 
     @classmethod
     def from_env(cls) -> "Config":
         defaults = cls()
+        output_format = (
+            os.environ.get("OUTPUT_FORMAT", "").strip().lower() or defaults.output_format
+        )
+        if output_format not in {"html", "epub"}:
+            raise ValueError("OUTPUT_FORMAT must be one of: html, epub")
         language = os.environ.get("TARGET_LANGUAGE", "").strip() or defaults.target_language
         try:
             code = (
@@ -272,6 +278,7 @@ class Config:
             smtp_password=os.environ.get("SMTP_PASSWORD", ""),
             smtp_sender_email=os.environ.get("SMTP_SENDER_EMAIL", "").strip(),
             publish_email=os.environ.get("PUBLISH_EMAIL", "").strip(),
+            output_format=output_format,
         )
 
     def validate(self, *, dry_run: bool, no_llm: bool) -> None:

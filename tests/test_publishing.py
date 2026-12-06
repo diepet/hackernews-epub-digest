@@ -201,9 +201,12 @@ def test_markdown_list_spacing_does_not_rewrite_code_examples():
 
 
 @pytest.mark.parametrize("port", [465, 587])
-def test_smtp_uses_tls_timeout_and_epub_attachment(monkeypatch, tmp_path, port):
-    path = tmp_path / "digest.epub"
-    path.write_bytes(b"epub-content")
+@pytest.mark.parametrize(
+    ("extension", "mime"), [("epub", "application/epub+zip"), ("html", "text/html")]
+)
+def test_smtp_uses_tls_timeout_and_correct_attachment(monkeypatch, tmp_path, port, extension, mime):
+    path = tmp_path / f"digest.{extension}"
+    path.write_bytes("Digest — Italian".encode())
     config = Config(
         smtp_port=port,
         smtp_user="user@example.org",
@@ -222,8 +225,9 @@ def test_smtp_uses_tls_timeout_and_epub_attachment(monkeypatch, tmp_path, port):
         assert constructor.call_args.kwargs["context"].check_hostname
     message = server.send_message.call_args.args[0]
     attachment = next(message.iter_attachments())
-    assert attachment.get_content_type() == "application/epub+zip"
-    assert attachment.get_payload(decode=True) == b"epub-content"
+    assert attachment.get_content_type() == mime
+    assert attachment.get_filename() == path.name
+    assert attachment.get_payload(decode=True) == path.read_bytes()
     assert message["Date"] and message["Message-ID"]
 
 
