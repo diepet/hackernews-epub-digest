@@ -18,6 +18,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
+      OUTPUT_FORMAT: ${{ vars.OUTPUT_FORMAT || 'html' }}
       TARGET_LANGUAGE: ${{ vars.TARGET_LANGUAGE || 'Italian' }}
       STORY_LIMIT: ${{ vars.STORY_LIMIT || '30' }}
       LLM_RPM_LIMIT: ${{ vars.LLM_RPM_LIMIT || '15' }}
@@ -74,16 +75,8 @@ jobs:
             *) exit 1 ;;
           esac
 
-      - name: Keep EPUB and run report
-        if: always()
-        uses: actions/upload-artifact@v7
-        with:
-          name: hn-digest-${{ github.run_id }}
-          path: output/
-          if-no-files-found: ignore
-          retention-days: 7
-
       - name: Add run summary
+        id: digest
         if: always()
         run: |
           python3 - <<'PY'
@@ -98,8 +91,12 @@ jobs:
                   summary.write('No run report: check dependency installation and configuration logs.\n')
               else:
                   report = json.loads(path.read_text())
+                  if report.get('output_file') and report.get('output_format') in {'html', 'epub'}:
+                      with open(os.environ['GITHUB_OUTPUT'], 'a') as outputs:
+                          outputs.write(f'format={report["output_format"]}\n')
                   summary.write('## Digest result\n\n')
-                  labels = {'mode': 'Mode', 'status': 'Result', 'requested': 'Requested stories',
+                  labels = {'mode': 'Mode', 'status': 'Result', 'output_format': 'Format',
+                            'output_file': 'Digest file', 'requested': 'Requested stories',
                             'fetched': 'Fetched stories', 'extracted': 'Readable sources',
                             'summarized': 'Generated summaries', 'email_sent': 'SMTP accepted email',
                             'duration_seconds': 'Elapsed seconds',
@@ -120,5 +117,17 @@ jobs:
                           status += '; review summary'
                       summary.write(f'| {title} | {status} | {item.get("source_characters", "—")} | '
                                     f'{item.get("summary_words", "—")} |\n')
-                  summary.write('\nDownload the artifact for the EPUB and detailed run report.\n')
+                  summary.write('\nDownload the artifact for the generated digest and detailed run report.\n')
           PY
+
+      - name: Keep digest and run report
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: hn-digest-${{ steps.digest.outputs.format || 'report' }}-${{ github.run_id }}
+          path: |
+            output/hn-digest-*.html
+            output/hn-digest-*.epub
+            output/run-report.json
+          if-no-files-found: ignore
+          retention-days: 7
