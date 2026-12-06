@@ -16,7 +16,7 @@ def sources(monkeypatch):
     stories = [Story(i, f"Story {i}", f"https://example.org/{i}") for i in (1, 2)]
     monkeypatch.setattr(pipeline, "get_top_stories", lambda *args: stories)
     monkeypatch.setattr(
-        pipeline, "fetch_article_text", lambda *args: "Readable source content. " * 30
+        pipeline, "fetch_article_text", lambda *args, **kwargs: "Readable source content. " * 30
     )
     return stories
 
@@ -76,10 +76,16 @@ def test_single_blocked_site_keeps_digest_useful(monkeypatch, tmp_path, sources)
     monkeypatch.setattr(
         pipeline,
         "fetch_article_text",
-        MagicMock(side_effect=[FetchError("403"), "Source text" * 30]),
+        MagicMock(
+            side_effect=[FetchError("HTTP 403", code="access_forbidden"), "Source text" * 30]
+        ),
     )
     assert pipeline.run_digest(Config(), tmp_path, dry_run=True, no_llm=True) == 0
-    assert read_report(tmp_path)["status"] == "partial"
+    report = read_report(tmp_path)
+    assert report["status"] == "partial"
+    assert report["source_failures"] == {"access_forbidden": 1}
+    assert report["stories"][0]["discussion_url"].endswith("id=1")
+    assert report["stories"][0]["source_seconds"] >= 0
 
 
 def test_delivery_failure_is_failure_and_digest_is_retained(monkeypatch, tmp_path, sources):
@@ -123,7 +129,9 @@ def test_oversized_summary_is_flagged_without_extra_model_requests(monkeypatch, 
 
 
 def test_large_expansion_of_a_brief_source_is_flagged(monkeypatch, tmp_path, sources):
-    monkeypatch.setattr(pipeline, "fetch_article_text", lambda *args: "Brief source. " * 10)
+    monkeypatch.setattr(
+        pipeline, "fetch_article_text", lambda *args, **kwargs: "Brief source. " * 10
+    )
     monkeypatch.setattr(pipeline, "summarize_article", lambda *args: "Detail " * 130)
     assert pipeline.run_digest(Config(), tmp_path, dry_run=True, no_llm=False) == 0
     report = read_report(tmp_path)

@@ -4,6 +4,7 @@ import datetime as dt
 import json
 import smtplib
 import time
+from collections import Counter
 from pathlib import Path
 
 import requests
@@ -124,6 +125,7 @@ def run_digest(config: Config, output_dir: Path, *, dry_run: bool, no_llm: bool)
                         "story_id": story.id,
                         "title": story.title,
                         "url": safe_url(story.url),
+                        "discussion_url": story.discussion_url,
                         "status": "pending",
                     }
                     report["stories"].append(item)
@@ -132,21 +134,33 @@ def run_digest(config: Config, output_dir: Path, *, dry_run: bool, no_llm: bool)
                     log.info(
                         "Source link",
                         stage="Source",
+                        hn_id=story.id,
                         url=safe_url(story.url),
                         source_type="HN self post" if story.is_self_post else "external article",
                     )
                     source_started = time.monotonic()
+                    diagnostics = item["source"] = {}
                     try:
-                        text = fetch_article_text(session, story, config)
+                        text = fetch_article_text(session, story, config, diagnostics=diagnostics)
                     except Exception as exc:
                         reason = failure_reason(exc)
-                        item.update(status="source_unavailable", reason=reason)
+                        code = (
+                            exc.code if isinstance(exc, FetchError) else "unexpected_source_error"
+                        )
+                        elapsed = round(time.monotonic() - source_started, 2)
+                        item.update(
+                            status="source_unavailable",
+                            reason=reason,
+                            reason_code=code,
+                            source_seconds=elapsed,
+                        )
                         report["errors"].append(
                             {
                                 "story_id": story.id,
                                 "stage": "scrape",
                                 "error_type": type(exc).__name__,
                                 "reason": reason,
+                                "reason_code": code,
                             }
                         )
                         log.warning(
@@ -154,6 +168,13 @@ def run_digest(config: Config, output_dir: Path, *, dry_run: bool, no_llm: bool)
                             stage="Source",
                             error_type=type(exc).__name__,
                             reason=reason,
+                            reason_code=code,
+                            duration_seconds=elapsed,
+                            **{
+                                key: value
+                                for key, value in diagnostics.items()
+                                if key != "downloads"
+                            },
                         )
                         articles.append(Article(story, "", "unavailable"))
                         continue
@@ -169,6 +190,11 @@ def run_digest(config: Config, output_dir: Path, *, dry_run: bool, no_llm: bool)
                         characters=len(text),
                         words=item["source_words"],
                         duration_seconds=item["source_seconds"],
+                        **{
+                            key: diagnostics[key]
+                            for key in ("method", "feed_result")
+                            if key in diagnostics
+                        },
                     )
                     log.debug("Source text preview", stage="Source", preview=text[:400])
                     if no_llm:
@@ -181,7 +207,10 @@ def run_digest(config: Config, output_dir: Path, *, dry_run: bool, no_llm: bool)
                         summary = summarize_article(text, story.title, story.url, config, limiter)
                     except SummaryError as exc:
                         reason = str(exc)
-                        item.update(status="summary_unavailable", reason=reason)
+                        elapsed = round(time.monotonic() - summary_started, 2)
+                        item.update(
+                            status="summary_unavailable", reason=reason, summary_seconds=elapsed
+                        )
                         report["errors"].append(
                             {
                                 "story_id": story.id,
@@ -193,12 +222,19 @@ def run_digest(config: Config, output_dir: Path, *, dry_run: bool, no_llm: bool)
                         log.warning(
                             "Summary unavailable; adding story to Other Articles",
                             stage="LLM",
+                            model=config.llm_model,
+                            error_type=type(exc).__name__,
+                            duration_seconds=elapsed,
                             reason=reason,
                         )
                         articles.append(Article(story, "", "unavailable"))
                         continue
                     except ModelError as exc:
-                        item.update(status="summary_unavailable", reason=str(exc))
+                        item.update(
+                            status="summary_unavailable",
+                            reason=str(exc),
+                            summary_seconds=round(time.monotonic() - summary_started, 2),
+                        )
                         raise
                     report["summarized"] += 1
                     item.update(
@@ -271,6 +307,27 @@ def run_digest(config: Config, output_dir: Path, *, dry_run: bool, no_llm: bool)
         raise
     finally:
         report["duration_seconds"] = round(time.monotonic() - started, 2)
+        report["source_failures"] = dict(
+            Counter(
+                item["reason_code"]
+                for item in report["stories"]
+                if item["status"] == "source_unavailable"
+            )
+        )
+        report["source_methods"] = dict(
+            Counter(
+                method
+                for item in report["stories"]
+                if item["status"] in {"summary", "excerpt", "summary_unavailable"}
+                and (method := item.get("source", {}).get("method"))
+            )
+        )
+        if report["source_failures"]:
+            log.info("Source failures by reason", stage="Source", **report["source_failures"])
+        if report["source_methods"]:
+            log.info(
+                "Readable sources by extraction method", stage="Source", **report["source_methods"]
+            )
         report["quality_warnings"] = sum(
             bool(item.get("quality_warnings")) for item in report["stories"]
         )

@@ -6,7 +6,8 @@ import re
 import time
 from copy import deepcopy
 from dataclasses import dataclass
-from urllib.parse import urljoin, urlsplit
+from urllib.parse import urljoin, urlsplit, urlunsplit
+from xml.etree import ElementTree
 
 import requests
 import structlog
@@ -31,10 +32,17 @@ CHALLENGE_TITLES = (
     "verify you are human",
     "security check",
 )
+MIN_ARTICLE_LENGTH = 200
+CONTENT_ENCODED = "{http://purl.org/rss/1.0/modules/content/}encoded"
 
 
 class FetchError(RuntimeError):
     """A source could not be retrieved or contained no usable text."""
+
+    def __init__(self, message: str, *, code: str = "source_error", **details):
+        super().__init__(message)
+        self.code = code
+        self.details = details
 
 
 @dataclass(frozen=True)
@@ -61,6 +69,35 @@ def http_url(url: str) -> bool:
         return False
 
 
+def google_challenge(url: str) -> bool:
+    parsed = urlsplit(url)
+    return parsed.hostname in {"www.google.com", "google.com"} and parsed.path.startswith("/sorry/")
+
+
+def describe_response(response: requests.Response) -> dict:
+    return {
+        "final_url": safe_url(response.url),
+        "http_status": response.status_code,
+        "content_type": response.headers.get("Content-Type", "").lower() or "not provided",
+        "redirects": [
+            {"url": safe_url(hop.url), "http_status": hop.status_code} for hop in response.history
+        ],
+        "retries": sum(
+            len(getattr(getattr(hop.raw, "retries", None), "history", ()) or ())
+            for hop in [*response.history, response]
+        ),
+    }
+
+
+def stop_challenge_redirect(response: requests.Response, **kwargs) -> None:
+    location = response.headers.get("Location")
+    if response.is_redirect and location:
+        target = urljoin(response.url, location)
+        if http_url(target) and google_challenge(target):
+            response.close()
+            raise requests.HTTPError("Redirected to a Google access challenge", response=response)
+
+
 class LoggedRetry(Retry):
     """Expose transient network retries without printing request headers or error bodies."""
 
@@ -82,7 +119,10 @@ class LoggedRetry(Retry):
         if delay > self.retry_after_max:
             raise FetchError(
                 f"Source requested an HTTP cooldown longer than {self.retry_after_max:g}s; "
-                "skipping instead of retrying early"
+                "skipping instead of retrying early",
+                code="http_cooldown",
+                http_status=response.status,
+                retry_after_seconds=delay,
             )
         return delay
 
@@ -106,6 +146,8 @@ class LoggedRetry(Retry):
 
 def make_session(config: Config) -> requests.Session:
     session = requests.Session()
+    session.max_redirects = 8
+    session.hooks["response"].append(stop_challenge_redirect)
     session.headers.update(
         {
             "User-Agent": "Mozilla/5.0 (compatible; HackerNewsEPUBDigest/0.2)",
@@ -127,29 +169,91 @@ def make_session(config: Config) -> requests.Session:
     return session
 
 
-def download(session: requests.Session, url: str, config: Config) -> tuple[bytes, str, str]:
-    if not http_url(url):
-        raise FetchError("Unsupported source URL")
+def download(
+    session: requests.Session, url: str, config: Config, *, diagnostics: dict | None = None
+) -> tuple[bytes, str, str]:
+    attempt = {"request_url": safe_url(url)}
+    if diagnostics is not None:
+        diagnostics.setdefault("downloads", []).append(attempt)
     started = time.monotonic()
+    try:
+        return read_response(session, url, config, attempt, started)
+    except requests.RequestException as exc:
+        attempt["error"] = type(exc).__name__
+        if exc.response is not None:
+            attempt.update(describe_response(exc.response))
+            if exc.response.is_redirect and exc.response.headers.get("Location"):
+                target = urljoin(exc.response.url, exc.response.headers["Location"])
+                attempt["redirect_target"] = safe_url(target)
+                if http_url(target) and google_challenge(target):
+                    attempt["error"] = "access_challenge"
+                    raise FetchError(
+                        "Publisher redirected to a Google access challenge", code="access_challenge"
+                    ) from exc
+        raise
+    except FetchError as exc:
+        attempt["error"] = exc.code
+        attempt.update(exc.details)
+        raise
+    finally:
+        attempt["duration_seconds"] = round(time.monotonic() - started, 2)
+        if attempt.get("error"):
+            log.warning(
+                "HTTP download failed",
+                stage="HN" if url.startswith(HN_API + "/") else "Source",
+                **attempt,
+            )
+
+
+def read_response(
+    session: requests.Session, url: str, config: Config, attempt: dict, started: float
+) -> tuple[bytes, str, str]:
+    if not http_url(url):
+        raise FetchError("Unsupported source URL", code="unsupported_url")
+    if google_challenge(url):
+        raise FetchError("Source URL is a Google access challenge", code="access_challenge")
     with session.get(
         url, timeout=(config.http_timeout, config.http_timeout), stream=True
     ) as response:
+        attempt.update(describe_response(response))
+        if response.history:
+            log.info(
+                "HTTP redirects followed",
+                stage="Source",
+                final_url=attempt["final_url"],
+                redirects=attempt["redirects"],
+            )
         if response.status_code == 429:
-            raise FetchError("Source returned HTTP 429 (rate limited; HTTP retry budget exhausted)")
+            raise FetchError(
+                "Source returned HTTP 429 (rate limited; HTTP retry budget exhausted)",
+                code="rate_limited",
+            )
+        if response.status_code in {401, 403}:
+            raise FetchError(
+                f"Source returned HTTP {response.status_code} "
+                f"({'authentication required' if response.status_code == 401 else 'access forbidden'})",
+                code="authentication_required"
+                if response.status_code == 401
+                else "access_forbidden",
+            )
         response.raise_for_status()
         length = response.headers.get("Content-Length", "")
+        if length.isdecimal():
+            attempt["content_length_bytes"] = int(length)
         if length.isdecimal() and int(length) > config.max_download_bytes:
-            raise FetchError("Source exceeds MAX_DOWNLOAD_BYTES")
+            raise FetchError("Source exceeds MAX_DOWNLOAD_BYTES", code="download_size_limit")
         chunks = []
         size = 0
         for chunk in response.iter_content(chunk_size=65536):
             size += len(chunk)
+            attempt["size_bytes"] = size
             if size > config.max_download_bytes:
-                raise FetchError("Source exceeds MAX_DOWNLOAD_BYTES")
+                raise FetchError("Source exceeds MAX_DOWNLOAD_BYTES", code="download_size_limit")
             if time.monotonic() - started > config.http_timeout * (config.max_retries + 2):
-                raise FetchError("Source exceeded download time limit")
+                raise FetchError("Source exceeded download time limit", code="download_timeout")
             chunks.append(chunk)
         content_type = response.headers.get("Content-Type", "").lower()
+        attempt["size_bytes"] = size
         # Item metadata is logged at DEBUG; article downloads are visible at INFO.
         emit = log.debug if url.startswith(HN_API + "/") else log.info
         emit(
@@ -159,7 +263,7 @@ def download(session: requests.Session, url: str, config: Config) -> tuple[bytes
             http_status=response.status_code,
             content_type=content_type or "not provided",
             size_bytes=size,
-            retries=len(getattr(getattr(response.raw, "retries", None), "history", ()) or ()),
+            retries=attempt["retries"],
             duration_seconds=round(time.monotonic() - started, 2),
         )
         return b"".join(chunks), content_type, response.url
@@ -235,12 +339,44 @@ def get_top_stories(session: requests.Session, config: Config) -> list[Story]:
     return stories
 
 
-def extract_html(content: bytes | str, url: str) -> str:
+def extraction_result(diagnostics: dict, method: str, text: str) -> str:
+    diagnostics["method"] = method
+    log.info(
+        "HTML article extracted" if method == "Trafilatura" else "Source text extracted",
+        stage="Source",
+        method=method,
+        characters=len(text.strip()),
+    )
+    return text
+
+
+def extract_html(content: bytes | str, url: str, *, diagnostics: dict | None = None) -> str:
+    if diagnostics is None:
+        diagnostics = {}
     soup = BeautifulSoup(content, "html.parser")
     title = soup.title.get_text(" ", strip=True).lower() if soup.title else ""
     if any(title.startswith(marker) for marker in CHALLENGE_TITLES):
-        raise FetchError("Source returned an access challenge")
+        raise FetchError("Source returned an access challenge", code="access_challenge")
+    scripts = len(soup.find_all("script", src=True))
+    scripts += len(soup.select("script[type=module]:not([src])"))
+    noscript_articles = soup.select("noscript article, noscript [itemprop=articleBody]")
+    for fallback in noscript_articles:
+        for node in fallback.select(
+            "script, style, nav, footer, aside, form, [hidden], [aria-hidden=true]"
+        ):
+            if node.parent is not None:
+                node.decompose()
+    noscript_text = max(
+        (node.get_text("\n", strip=True) for node in noscript_articles if node.parent is not None),
+        key=len,
+        default="",
+    )
     structured_text = extract_structured_article(soup)
+    diagnostics.update(
+        external_or_module_scripts=scripts,
+        noscript_article_characters=len(noscript_text),
+        structured_article_characters=len(structured_text),
+    )
     for node in soup.select('[hidden], [aria-hidden="true"]'):
         if node.parent is not None:
             node.decompose()
@@ -266,40 +402,47 @@ def extract_html(content: bytes | str, url: str) -> str:
         form.unwrap()
     # Prefer the GitHub README over repository navigation and file listings.
     readme = soup.select_one("article.markdown-body")
-    if readme:
+    if readme and len(readme.get_text(" ", strip=True)) >= MIN_ARTICLE_LENGTH:
+        text = readme.get_text("\n", strip=True)
+        diagnostics["method"] = "GitHub README"
         log.info("Extracting GitHub README", stage="Source", method="GitHub README")
-        return readme.get_text("\n", strip=True)
+        return text
     cleaned = str(soup)
     extraction_config = deepcopy(DEFAULT_CONFIG)
     extraction_config["DEFAULT"]["MAX_TREE_SIZE"] = "100000"
     try:
         text = trafilatura.extract(
             cleaned,
-            url=url,
+            url=safe_url(url),
             include_comments=False,
             include_tables=True,
             favor_precision=True,
             config=extraction_config,
         )
     except Exception as exc:
+        diagnostics["trafilatura_error"] = type(exc).__name__
         log.warning(
             "Primary HTML extractor failed; trying source fallbacks",
             stage="Source",
             error_type=type(exc).__name__,
         )
         text = None
-    if text and len(text.strip()) >= 200:
-        log.info("HTML article extracted", stage="Source", method="Trafilatura")
-        return text
+    diagnostics["trafilatura_characters"] = len((text or "").strip())
+    if diagnostics["trafilatura_characters"] >= MIN_ARTICLE_LENGTH:
+        return extraction_result(diagnostics, "Trafilatura", text)
     if structured_text:
-        log.info("Using structured article body", stage="Source", method="JSON-LD articleBody")
-        return structured_text
-    log.info("Using HTML extraction fallback", stage="Source", method="Beautiful Soup")
+        return extraction_result(diagnostics, "JSON-LD articleBody", structured_text)
+    if len(noscript_text) >= MIN_ARTICLE_LENGTH:
+        return extraction_result(diagnostics, "Publisher noscript article", noscript_text)
     for main in soup.find_all(["article", "main"]):
         text = main.get_text("\n", strip=True)
-        if len(text) >= 200:
-            return text
-    return (soup.body or soup).get_text("\n", strip=True)
+        if len(text) >= MIN_ARTICLE_LENGTH:
+            return extraction_result(diagnostics, f"Beautiful Soup {main.name}", text)
+    text = (soup.body or soup).get_text("\n", strip=True)
+    diagnostics["visible_body_characters"] = len(text)
+    if len(text) >= MIN_ARTICLE_LENGTH:
+        return extraction_result(diagnostics, "Beautiful Soup body", text)
+    return text
 
 
 def extract_structured_article(soup: BeautifulSoup) -> str:
@@ -327,7 +470,7 @@ def extract_structured_article(soup: BeautifulSoup) -> str:
                     body = BeautifulSoup(item["articleBody"], "html.parser").get_text(
                         "\n", strip=True
                     )
-                    if len(body) >= 200:
+                    if len(body) >= MIN_ARTICLE_LENGTH:
                         candidates.append(body)
                 pending.extend(value for value in item.values() if isinstance(value, (dict, list)))
     return max(candidates, key=len, default="")
@@ -340,7 +483,7 @@ def extract_pdf(content: bytes, config: Config) -> str:
     for page in reader.pages[: config.pdf_page_limit]:
         stream = page.get_contents()
         if stream is not None and len(stream.get_data()) > config.max_download_bytes:
-            raise FetchError("PDF page content stream is too large")
+            raise FetchError("PDF page content stream is too large", code="pdf_page_size_limit")
         text = page.extract_text() or ""
         parts.append(text)
         size += len(text)
@@ -357,32 +500,111 @@ def extract_pdf(content: bytes, config: Config) -> str:
     return "\n\n".join(parts)
 
 
-def fetch_article_text(session: requests.Session, story: Story, config: Config) -> str:
+def substack_feed_text(
+    session: requests.Session, source: str, config: Config, diagnostics: dict
+) -> str:
+    parsed = urlsplit(source)
+    if not re.fullmatch(r"[a-z0-9-]+\.substack\.com", parsed.netloc, re.I) or not re.fullmatch(
+        r"/p/[^/]+/?", parsed.path
+    ):
+        return ""
+    feed_url = f"https://{parsed.netloc}/feed"
+    diagnostics["feed_result"] = "unavailable"
+    log.info("Trying the publisher's public RSS feed", stage="Source", url=safe_url(feed_url))
+    try:
+        content, _, final_url = download(session, feed_url, config, diagnostics=diagnostics)
+        if urlsplit(final_url).hostname != parsed.hostname or urlsplit(final_url).scheme != "https":
+            diagnostics["feed_result"] = "unexpected_feed_origin"
+            return ""
+        xml = content.decode("utf-8-sig")
+        if "<!DOCTYPE" in xml or "<!ENTITY" in xml:
+            diagnostics["feed_result"] = "unsupported_feed_xml"
+            return ""
+        root = ElementTree.fromstring(xml)
+    except (FetchError, requests.RequestException, UnicodeError, ElementTree.ParseError) as exc:
+        diagnostics["feed_result"] = exc.code if isinstance(exc, FetchError) else type(exc).__name__
+        return ""
+    diagnostics["feed_result"] = "article_not_in_feed"
+    for item in root.findall("./channel/item"):
+        link = item.findtext("link", "")
+        if not http_url(link):
+            continue
+        entry = urlsplit(link)
+        if entry.hostname != parsed.hostname or entry.path.rstrip("/") != parsed.path.rstrip("/"):
+            continue
+        # A feed description is usually just a teaser. Only use the published article body.
+        body = item.findtext(CONTENT_ENCODED, "")
+        try:
+            text = extract_html(body, source, diagnostics=diagnostics) if body else ""
+        except FetchError as exc:
+            diagnostics["feed_result"] = exc.code
+            return ""
+        if len(text.strip()) < MIN_ARTICLE_LENGTH:
+            diagnostics["feed_result"] = "no_full_body"
+            return ""
+        diagnostics["feed_result"] = "matched_article"
+        return extraction_result(diagnostics, "Publisher RSS article", text)
+    return ""
+
+
+def fetch_article_text(
+    session: requests.Session, story: Story, config: Config, *, diagnostics: dict | None = None
+) -> str:
+    if diagnostics is None:
+        diagnostics = {}
     try:
         if story.is_self_post:
-            log.info(
-                "Extracting HN post text from API metadata", stage="Source", method="HN self post"
-            )
             text = BeautifulSoup(story.text, "html.parser").get_text("\n", strip=True)
+            extraction_result(diagnostics, "HN self post", text)
         else:
-            host = (urlsplit(story.url).hostname or "").lower().removeprefix("www.")
+            parsed = urlsplit(story.url)
+            host = (parsed.hostname or "").removeprefix("www.")
             if host in {"youtube.com", "m.youtube.com", "youtu.be"}:
-                raise FetchError("Video source requires a transcript; no article text is available")
-            log.info("Downloading article", stage="Source", url=safe_url(story.url))
-            content, content_type, final_url = download(session, story.url, config)
-            if content.lstrip().startswith(b"%PDF-") or "application/pdf" in content_type:
-                text = extract_pdf(content, config)
-            elif "text/plain" in content_type:
-                log.info("Decoding plain text source", stage="Source", method="plain text")
-                text = content.decode("utf-8", errors="replace")
-            elif not content_type or "html" in content_type:
-                text = extract_html(content, final_url)
+                raise FetchError(
+                    "Video source requires a transcript; no article text is available",
+                    code="transcript_required",
+                )
+            request_url = story.url
+            if parsed.scheme == "http" and re.fullmatch(r"[a-z0-9-]+\.blogspot\.com", host):
+                request_url = urlunsplit(parsed._replace(scheme="https", netloc=host))
+                log.info("Using Blogger's HTTPS URL", stage="Source", url=safe_url(request_url))
+            log.info("Downloading article", stage="Source", url=safe_url(request_url))
+            try:
+                content, content_type, final_url = download(
+                    session, request_url, config, diagnostics=diagnostics
+                )
+            except FetchError as exc:
+                if exc.code != "access_forbidden":
+                    raise
+                text = substack_feed_text(session, story.url, config, diagnostics)
+                if not text:
+                    raise
             else:
-                raise FetchError("Unsupported source content type")
+                if content.lstrip().startswith(b"%PDF-") or "application/pdf" in content_type:
+                    text = extraction_result(diagnostics, "PDF", extract_pdf(content, config))
+                elif "text/plain" in content_type:
+                    text = extraction_result(
+                        diagnostics, "plain text", content.decode("utf-8", errors="replace")
+                    )
+                elif not content_type or "html" in content_type:
+                    text = extract_html(content, final_url, diagnostics=diagnostics)
+                    if len(text.strip()) < MIN_ARTICLE_LENGTH:
+                        text = substack_feed_text(session, story.url, config, diagnostics) or text
+                else:
+                    raise FetchError(
+                        "Unsupported source content type", code="unsupported_content_type"
+                    )
         text = re.sub(r"[\t\r ]+", " ", text)
         text = re.sub(r"\n\s*\n+", "\n\n", text).strip()
-        if len(text) < (40 if story.is_self_post else 200):
-            raise FetchError("Source contains too little readable text")
+        minimum = 40 if story.is_self_post else MIN_ARTICLE_LENGTH
+        diagnostics.update(readable_characters=len(text), minimum_characters=minimum)
+        if len(text) < minimum:
+            if diagnostics.get("external_or_module_scripts") and len(text) < 40:
+                raise FetchError(
+                    "Page has scripts but no article text in the HTML response",
+                    code="possible_javascript_shell",
+                )
+            raise FetchError("Source contains too little readable text", code="insufficient_text")
         kept = text[: config.scrape_char_limit]
         if len(kept) < len(text):
             log.info(
@@ -394,7 +616,11 @@ def fetch_article_text(session: requests.Session, story: Story, config: Config) 
         return kept
     except requests.HTTPError as exc:
         status = exc.response.status_code if exc.response is not None else "unknown"
-        raise FetchError(f"Source returned HTTP {status}") from exc
+        raise FetchError(f"Source returned HTTP {status}", code=f"http_{status}") from exc
     except (requests.RequestException, ValueError) as exc:
         # Do not put upstream exception bodies (possibly containing credentials) in the digest/log.
-        raise FetchError(f"Source request failed ({type(exc).__name__})") from exc
+        diagnostic = type(exc).__name__
+        raise FetchError(
+            f"Source request or parsing failed ({diagnostic})",
+            code="network_error" if isinstance(exc, requests.RequestException) else "parse_error",
+        ) from exc

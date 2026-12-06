@@ -109,13 +109,19 @@ jobs:
                       llm = report['llm']
                       summary.write(f'\nLLM attempts: {llm["requests_sent"]}; rate limits: {llm["rate_limits_seen"]}; '
                                     f'waiting: {llm["wait_seconds"]}s; reported tokens: {llm["reported_tokens"] if llm["reported_tokens"] is not None else "not reported"}.\n')
-                  summary.write('\n| Story | Result | Source characters | Summary words |\n| --- | --- | ---: | ---: |\n')
+                  for label, key in [('Source failures', 'source_failures'), ('Extraction methods', 'source_methods')]:
+                      counts = ', '.join(f'{name.replace("_", " ")}: {count}' for name, count in report.get(key, {}).items())
+                      if counts:
+                          summary.write(f'\n**{label}:** {escape(counts)}\n')
+                  summary.write('\n| Story | Result | Source method or failure | Source characters | Summary words |\n| --- | --- | --- | ---: | ---: |\n')
                   for item in report.get('stories', []):
                       title = escape(item['title']).replace('|', '&#124;').replace('\n', ' ').replace('\r', ' ')
                       status = item['status'].replace('_', ' ')
                       if item.get('quality_warnings'):
                           status += '; review summary'
-                      summary.write(f'| {title} | {status} | {item.get("source_characters", "—")} | '
+                      detail = item.get('reason') or item.get('source', {}).get('method') or '—'
+                      detail = escape(detail).replace('|', '&#124;').replace('\n', ' ').replace('\r', ' ')
+                      summary.write(f'| {title} | {status} | {detail} | {item.get("source_characters", "—")} | '
                                     f'{item.get("summary_words", "—")} |\n')
                   summary.write('\nDownload the artifact for the generated digest and detailed run report.\n')
           PY

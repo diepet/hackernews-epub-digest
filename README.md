@@ -323,6 +323,8 @@ By default, console logs show readable UTC timestamps, the processing stage, and
 
 Logs cover story selection, downloads, extraction methods, source sizes, AI attempts, reported usage, throttling, digest format and file path, and SMTP submission. The last summary shows counts, failures, elapsed time, and email status. API keys, passwords, and configured mail addresses are redacted from console logs; `DEBUG` includes short content previews.
 
+For missing stories, start with the **Source failures** counts and the story's reason on the Actions run summary. The artifact's `run-report.json` includes the HN discussion URL, download timings and status, sanitized redirect URLs, retry counts when available, and extraction results such as the number of characters each fallback found. Provider response logs show the completion status and response length.
+
 The report distinguishes total summary words from body words when the built-in prompt is used, and records editorial warnings per story. Actions marks these stories with **review summary** and shows the number needing review. Both formats render key messages as bullet lists and put each explanation on a new line after its bold label.
 
 **Reserved token budget** is a local estimate plus the output allowance, not billed usage. **Reported total tokens** comes from the provider; missing usage remains unreported. When available, thinking tokens are shown as a subset of generated tokens.
@@ -363,7 +365,7 @@ Unreadable sources and failed summaries are collected in a final **Other Article
 
 HN self posts use the post text; discussion comments are not summarized.
 
-HTML extraction keeps explanatory text inside forms, discards hidden templates and interactive controls, and can recover a public JSON-LD article body when normal extraction fails. It does not generate an article from a social preview or page title alone. YouTube links are marked as requiring a transcript; a transcript integration is not included. The scraper does not execute JavaScript, perform OCR, or bypass access controls.
+HTML extraction keeps explanatory text inside forms and can recover a public JSON-LD body or an article the publisher placed in `<noscript>`. For a Substack post that returns HTTP 403 or has too little text, the scraper checks the publisher's public RSS feed for the same post's article body. Legacy HTTP Blogspot links use the publisher's HTTPS URL directly. Google challenge redirects stop the download. Pages that require JavaScript, access credentials, or video transcripts can still end up in **Other Articles**.
 
 | Outcome | Behavior |
 | --- | --- |

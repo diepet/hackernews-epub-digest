@@ -59,7 +59,9 @@ def test_ask_hn_uses_post_text_without_fetching(monkeypatch):
 
 def test_binary_content_not_sent_to_llm(monkeypatch):
     monkeypatch.setattr(
-        fetching, "download", lambda *args: (b"binary", "image/png", "https://example.org")
+        fetching,
+        "download",
+        lambda *args, **kwargs: (b"binary", "image/png", "https://example.org"),
     )
     with pytest.raises(FetchError, match="content type"):
         fetching.fetch_article_text(MagicMock(), Story(1, "Image", "https://example.org"), Config())
@@ -67,7 +69,9 @@ def test_binary_content_not_sent_to_llm(monkeypatch):
 
 def test_plain_text_truncated(monkeypatch):
     monkeypatch.setattr(
-        fetching, "download", lambda *args: (ARTICLE.encode(), "text/plain", "https://example.org")
+        fetching,
+        "download",
+        lambda *args, **kwargs: (ARTICLE.encode(), "text/plain", "https://example.org"),
     )
     text = fetching.fetch_article_text(
         MagicMock(), Story(1, "Text", "https://example.org"), Config(scrape_char_limit=300)
@@ -102,7 +106,11 @@ def test_pdf_is_extracted_with_page_limit(monkeypatch):
     monkeypatch.setattr(
         fetching,
         "download",
-        lambda *args: (pdf_bytes(), "application/octet-stream", "https://example.org/paper"),
+        lambda *args, **kwargs: (
+            pdf_bytes(),
+            "application/octet-stream",
+            "https://example.org/paper",
+        ),
     )
     text = fetching.fetch_article_text(
         MagicMock(), Story(1, "Paper", "https://example.org/paper"), Config(pdf_page_limit=1)
@@ -202,6 +210,113 @@ def test_structured_article_body_is_recovered_without_using_social_descriptions(
         f'<script type="application/ld+json">{json.dumps(data)}</script><body></body>'
     )
     assert fetching.extract_html(html, "https://example.org") == ARTICLE.strip()
+
+
+def test_static_article_inside_noscript_is_recovered_without_script_execution():
+    html = (
+        '<script src="/bundle.js"></script><div id="root"></div>'
+        f"<noscript><main><article><p>{ARTICLE}</p>"
+        "<aside>ADVERTISEMENT</aside><p hidden>HIDDEN</p></article></main></noscript>"
+    )
+    diagnostics = {}
+    text = fetching.extract_html(html, "https://example.org", diagnostics=diagnostics)
+    assert text == ARTICLE.strip()
+    assert diagnostics["method"] == "Publisher noscript article"
+    assert diagnostics["noscript_article_characters"] == len(text)
+
+
+def test_script_shell_failure_records_extraction_diagnostics(monkeypatch):
+    monkeypatch.setattr(
+        fetching,
+        "download",
+        lambda *args, **kwargs: (
+            b'<script src="/bundle.js"></script><div id="root"></div>',
+            "text/html",
+            "https://example.org",
+        ),
+    )
+    diagnostics = {}
+    with pytest.raises(FetchError, match="no article text") as error:
+        fetching.fetch_article_text(
+            MagicMock(), Story(1, "Shell", "https://example.org"), Config(), diagnostics=diagnostics
+        )
+    assert error.value.code == "possible_javascript_shell"
+    assert diagnostics["readable_characters"] == 0
+    assert diagnostics["external_or_module_scripts"] == 1
+
+
+def test_legacy_blogger_link_uses_publisher_https_url(monkeypatch):
+    url = "https://publisher.blogspot.com/2026/12/post.html?m=1"
+    download = MagicMock(return_value=(ARTICLE.encode(), "text/plain", url))
+    monkeypatch.setattr(fetching, "download", download)
+    story = Story(1, "Blogger", url.replace("https:", "http:"))
+    assert fetching.fetch_article_text(MagicMock(), story, Config()) == ARTICLE.strip()
+    assert download.call_args.args[1] == url
+
+
+@pytest.mark.parametrize(
+    ("path", "include_body"), [("post", True), ("different", True), ("post", False)]
+)
+def test_substack_fallback_requires_the_same_post_and_an_article_body(
+    monkeypatch, path, include_body
+):
+    source = "https://publication.substack.com/p/post"
+    feed_url = "https://publication.substack.com/feed"
+    body = f"<content:encoded><![CDATA[<article><p>{ARTICLE}</p></article>]]></content:encoded>"
+    feed = (
+        '<rss xmlns:content="http://purl.org/rss/1.0/modules/content/"><channel><item>'
+        f"<link>https://publication.substack.com/p/{path}</link><description>{ARTICLE}</description>"
+        f"{body if include_body else ''}</item></channel></rss>"
+    )
+    download = MagicMock(
+        side_effect=[
+            FetchError("Source returned HTTP 403", code="access_forbidden"),
+            (feed.encode(), "application/rss+xml", feed_url),
+        ]
+    )
+    monkeypatch.setattr(fetching, "download", download)
+    diagnostics = {}
+    if path == "post" and include_body:
+        text = fetching.fetch_article_text(
+            MagicMock(), Story(1, "Post", source), Config(), diagnostics=diagnostics
+        )
+        assert text == ARTICLE.strip()
+        assert diagnostics["method"] == "Publisher RSS article"
+        assert diagnostics["feed_result"] == "matched_article"
+    else:
+        with pytest.raises(FetchError, match="HTTP 403"):
+            fetching.fetch_article_text(
+                MagicMock(), Story(1, "Post", source), Config(), diagnostics=diagnostics
+            )
+        assert diagnostics["feed_result"] == (
+            "no_full_body" if path == "post" else "article_not_in_feed"
+        )
+    assert [call.args[1] for call in download.call_args_list] == [source, feed_url]
+
+
+def test_google_challenge_redirect_is_not_followed_and_query_values_are_redacted():
+    response = requests.Response()
+    response.status_code = 302
+    response.url = "https://publisher.example/article"
+    response.headers["Location"] = "https://www.google.com/sorry/index?q=PRIVATE-CHALLENGE"
+    response._content = b""
+    response._content_consumed = True
+    session = MagicMock()
+    with fetching.make_session(Config()) as configured:
+        hook = configured.hooks["response"][0]
+        session.get.side_effect = lambda *args, **kwargs: hook(response)
+        diagnostics = {}
+        with pytest.raises(FetchError, match="Google access challenge") as error:
+            fetching.fetch_article_text(
+                session, Story(1, "Post", response.url), Config(), diagnostics=diagnostics
+            )
+    assert error.value.code == "access_challenge"
+    session.get.assert_called_once()
+    attempt = diagnostics["downloads"][0]
+    assert attempt["http_status"] == 302
+    assert attempt["final_url"] == response.url
+    assert "/sorry/index" in attempt["redirect_target"]
+    assert "PRIVATE-CHALLENGE" not in json.dumps(diagnostics)
 
 
 def test_paid_structured_content_is_not_used_as_a_fallback(monkeypatch):

@@ -342,7 +342,9 @@ def test_digest_shares_budget_across_articles_and_reports_wait(sdk, clock, monke
 
     stories = [Story(i, f"Title {i}", f"https://example.org/{i}") for i in (1, 2)]
     monkeypatch.setattr(pipeline, "get_top_stories", lambda *args: stories)
-    monkeypatch.setattr(pipeline, "fetch_article_text", lambda *args: "Source article. " * 100)
+    monkeypatch.setattr(
+        pipeline, "fetch_article_text", lambda *args, **kwargs: "Source article. " * 100
+    )
     monkeypatch.setattr(sdk, "completion", MagicMock(return_value=response(tokens=100)))
     config = Config(llm_model="gemini/test", llm_rpm_limit=1, story_limit=2)
     assert pipeline.run_digest(config, tmp_path, dry_run=True, no_llm=False) == 0

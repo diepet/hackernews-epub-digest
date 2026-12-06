@@ -10,7 +10,7 @@ from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 import structlog
 
 _CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f]")
-_PRIVATE_QUERY = re.compile(r"token|key|password|secret|signature|credential|authorization", re.I)
+_PUBLIC_QUERY = {"id", "v", "page", "lang", "langversion"}
 _META = {
     "@timestamp",
     "log.level",
@@ -24,6 +24,7 @@ _META = {
 }
 _LABELS = {
     "story_id": "HN ID",
+    "hn_id": "HN ID",
     "title": "title",
     "url": "URL",
     "path": "file",
@@ -67,13 +68,20 @@ _LABELS = {
 
 
 def safe_url(url: str) -> str:
-    """Keep public source links useful while hiding URL credentials and secret query values."""
+    """Keep source paths and common public selectors, hiding opaque query values."""
+    if not isinstance(url, str):
+        return "[invalid URL]"
     try:
         parsed = urlsplit(url)
         host = parsed.netloc.rsplit("@", 1)[-1]
         query = urlencode(
             [
-                (key, "[REDACTED]" if _PRIVATE_QUERY.search(key) else value)
+                (
+                    key,
+                    value
+                    if key.lower() in _PUBLIC_QUERY and re.fullmatch(r"[a-zA-Z0-9_-]{1,24}", value)
+                    else "[REDACTED]",
+                )
                 for key, value in parse_qsl(parsed.query, keep_blank_values=True)
             ]
         )
@@ -101,6 +109,7 @@ def _display(key: str, value: object) -> str:
         "wait_seconds",
         "seconds",
         "timeout_seconds",
+        "retry_after_seconds",
     }:
         return f"{value:,.2f}s"
     if isinstance(value, int):
@@ -201,6 +210,11 @@ def configure_logging() -> None:
     root.handlers = [handler]
     root.setLevel(library_level)
     logging.getLogger("hn_digest").setLevel(app_level)
+    if app_level > logging.DEBUG:
+        # The scraper reports extractor outcomes with source context and sanitized URLs.
+        logging.getLogger("trafilatura").setLevel(logging.ERROR)
+    else:
+        logging.getLogger("trafilatura").setLevel(logging.NOTSET)
     structlog.configure(
         processors=[
             structlog.stdlib.filter_by_level,

@@ -161,10 +161,26 @@ def summarize_article(
                 counts["reported_tokens"],
                 **{key: value for key, value in counts.items() if key != "reported_tokens"},
             )
+            choices = getattr(response, "choices", None)
+            choice = choices[0] if choices else None
+            finish_reason = getattr(choice, "finish_reason", None)
+            result = getattr(getattr(choice, "message", None), "content", None)
+            status = (
+                finish_reason
+                if isinstance(finish_reason, str)
+                and finish_reason
+                in {"stop", "length", "content_filter", "tool_calls", "function_call"}
+                else "missing"
+                if finish_reason is None
+                else "other"
+            )
             log.info(
                 "Provider response received",
                 stage="LLM",
                 duration_seconds=round(time.monotonic() - request_started, 2),
+                finish_reason=status,
+                choices=len(choices) if choices else 0,
+                response_characters=len(result.strip()) if isinstance(result, str) else 0,
                 **{key: value for key, value in counts.items() if value is not None},
                 usage_status="reported"
                 if counts["reported_tokens"] is not None
@@ -173,9 +189,6 @@ def summarize_article(
             choices = getattr(response, "choices", None)
             if not choices:
                 raise EmptyResponseError("Provider returned no summary choices")
-            choice = choices[0]
-            finish_reason = getattr(choice, "finish_reason", None)
-            result = getattr(getattr(choice, "message", None), "content", None)
             if finish_reason == "length":
                 raise SummaryError(
                     "Summary reached LLM_MAX_OUTPUT_TOKENS; increase the output allowance"
@@ -188,6 +201,14 @@ def summarize_article(
                 raise EmptyResponseError("Provider returned a summary without a completion status")
             return result.strip()
         except (AuthenticationError, BadRequestError, NotFoundError, PermissionDeniedError) as exc:
+            log.error(
+                "Provider rejected the request",
+                stage="LLM",
+                model=config.llm_model,
+                error_type=type(exc).__name__,
+                http_status=getattr(exc, "status_code", None),
+                attempt=attempt + 1,
+            )
             raise ModelError("Check LLM_MODEL, the provider API key, and model access") from exc
         except RateLimitError as exc:
             limiter.rate_limits_seen += 1

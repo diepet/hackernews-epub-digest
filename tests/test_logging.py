@@ -195,7 +195,7 @@ def test_complete_dry_run_logs_story_progress_usage_files_and_outcome(
     monkeypatch.setattr(
         fetching,
         "download",
-        lambda session, url, config: (
+        lambda session, url, config, **kwargs: (
             f"<html><title>Database</title><article><p>{article}</p></article></html>".encode(),
             "text/html",
             url,
@@ -269,7 +269,9 @@ def test_failed_mail_delivery_is_explicit_and_keeps_credentials_out_of_logs(
         "get_top_stories",
         lambda *args: [fetching.Story(1, "Title", "https://example.org")],
     )
-    monkeypatch.setattr(pipeline, "fetch_article_text", lambda *args: "Source text. " * 50)
+    monkeypatch.setattr(
+        pipeline, "fetch_article_text", lambda *args, **kwargs: "Source text. " * 50
+    )
     monkeypatch.setattr(pipeline, "summarize_article", lambda *args: "Summary")
     monkeypatch.setattr(
         pipeline,
