@@ -177,6 +177,7 @@ h1 {
 .source-links { gap: 0 1.1rem; font-size: .93rem; }
 .source-links a { display: inline-flex; align-items: center; min-height: 44px; }
 .byline { font-size: .87rem; color: var(--muted); }
+.source-attribution { font-size: .87rem; color: var(--muted); margin-block: .2rem; }
 .story-actions { gap: .45rem; margin-top: .35rem; font-size: .83rem; }
 .story-actions button { background: transparent; }
 .tags {

@@ -1,5 +1,6 @@
 import json
 import smtplib
+import zipfile
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -86,6 +87,39 @@ def test_single_blocked_site_keeps_digest_useful(monkeypatch, tmp_path, sources)
     assert report["source_failures"] == {"access_forbidden": 1}
     assert report["stories"][0]["discussion_url"].endswith("id=1")
     assert report["stories"][0]["source_seconds"] >= 0
+
+
+@pytest.mark.parametrize("output_format", ["html", "epub"])
+def test_recovered_text_is_attributed_in_summary_and_digest(
+    monkeypatch, tmp_path, sources, output_format
+):
+    used = "https://example.org/publisher-readme"
+
+    def recover(session, story, config, *, diagnostics):
+        diagnostics.update(
+            original_failure="http_567",
+            content_url=used,
+            source_note="Alternate publisher source",
+        )
+        return "Text from the alternate source."
+
+    summary = MagicMock(return_value="A summary.")
+    monkeypatch.setattr(pipeline, "fetch_article_text", recover)
+    monkeypatch.setattr(pipeline, "summarize_article", summary)
+    config = Config(output_format=output_format)
+    assert pipeline.run_digest(config, tmp_path, dry_run=True, no_llm=False) == 0
+    report = read_report(tmp_path)
+    assert report["source_recoveries"] == 2
+    assert all(call.args[2] == used for call in summary.call_args_list)
+    path = tmp_path / report["output_file"]
+    if output_format == "epub":
+        with zipfile.ZipFile(path) as archive:
+            rendered = archive.read("EPUB/story_0.xhtml").decode("utf-8")
+    else:
+        rendered = path.read_text(encoding="utf-8")
+    assert f'href="{used}"' in rendered
+    assert f'href="{sources[0].url}"' in rendered
+    assert "Alternate publisher source" in rendered
 
 
 def test_delivery_failure_is_failure_and_digest_is_retained(monkeypatch, tmp_path, sources):

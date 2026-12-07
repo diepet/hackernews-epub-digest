@@ -367,6 +367,10 @@ HN self posts use the post text; discussion comments are not summarized.
 
 HTML extraction keeps explanatory text inside forms and can recover a public JSON-LD body or an article the publisher placed in `<noscript>`. For a Substack post that returns HTTP 403 or has too little text, the scraper checks the publisher's public RSS feed for the same post's article body. Legacy HTTP Blogspot links use the publisher's HTTPS URL directly. Google challenge redirects stop the download. Pages that require JavaScript, access credentials, or video transcripts can still end up in **Other Articles**.
 
+When standard extraction fails, the scraper can recover explanatory text from an interactive page's documentation panel. For the Tencent HYM140 announcement, it can use Tencent's separately published results README. If a linked submission includes substantial text written by the HN submitter, that text can also serve as a fallback. Both HTML and EPUB identify these alternate sources and retain the original link. Comments are excluded.
+
+If a response is interrupted while its body is being read, the scraper can restart the download once when retries are enabled and the initial response reached its headers without retrying. It discards the partial body and records both attempts.
+
 | Outcome | Behavior |
 | --- | --- |
 | Some sources are unreadable | A partial digest can be produced; this alone does not fail the process. |

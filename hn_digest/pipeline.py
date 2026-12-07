@@ -197,14 +197,25 @@ def run_digest(config: Config, output_dir: Path, *, dry_run: bool, no_llm: bool)
                         },
                     )
                     log.debug("Source text preview", stage="Source", preview=text[:400])
+                    attribution = {
+                        key: diagnostics[key]
+                        for key in ("content_url", "source_note")
+                        if key in diagnostics
+                    }
                     if no_llm:
                         item["status"] = "excerpt"
-                        articles.append(Article(story, text, "excerpt"))
+                        articles.append(Article(story, text, "excerpt", **attribution))
                         continue
                     stage = "summary"
                     summary_started = time.monotonic()
                     try:
-                        summary = summarize_article(text, story.title, story.url, config, limiter)
+                        summary = summarize_article(
+                            text,
+                            story.title,
+                            diagnostics.get("content_url", story.url),
+                            config,
+                            limiter,
+                        )
                     except SummaryError as exc:
                         reason = str(exc)
                         elapsed = round(time.monotonic() - summary_started, 2)
@@ -270,7 +281,7 @@ def run_digest(config: Config, output_dir: Path, *, dry_run: bool, no_llm: bool)
                         duration_seconds=item["summary_seconds"],
                     )
                     log.debug("Summary text preview", stage="LLM", preview=summary[:600])
-                    articles.append(Article(story, summary, "summary"))
+                    articles.append(Article(story, summary, "summary", **attribution))
         usable = report["extracted"] if no_llm else report["summarized"]
         if not usable and (config.output_format == "epub" or not articles):
             raise FetchError("No usable stories: check the source and provider errors")
@@ -313,6 +324,18 @@ def run_digest(config: Config, output_dir: Path, *, dry_run: bool, no_llm: bool)
                 for item in report["stories"]
                 if item["status"] == "source_unavailable"
             )
+        )
+        report["source_recoveries"] = sum(
+            bool(item["source"].get("original_failure"))
+            or item["source"].get("feed_result") == "matched_article"
+            or item["source"].get("method")
+            in {"Publisher documentation panel", "Publisher noscript article"}
+            or any(
+                attempt.get("error") == "interrupted_download"
+                for attempt in item["source"].get("downloads", [])
+            )
+            for item in report["stories"]
+            if "source_characters" in item
         )
         report["source_methods"] = dict(
             Counter(
@@ -357,6 +380,7 @@ def run_digest(config: Config, output_dir: Path, *, dry_run: bool, no_llm: bool)
             "extracted": report["extracted"],
             "summarized": report["summarized"],
             "failed_sources": sum(error["stage"] == "scrape" for error in report["errors"]),
+            "source_recoveries": report["source_recoveries"],
             "failed_summaries": sum(
                 item["status"] == "summary_unavailable" for item in report["stories"]
             ),

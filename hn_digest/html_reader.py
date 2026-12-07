@@ -15,7 +15,7 @@ from bs4 import BeautifulSoup, Tag
 
 from hn_digest.config import Config
 from hn_digest.fetching import Story, http_url
-from hn_digest.publishing import Article, digest_identifier, render_markdown
+from hn_digest.publishing import Article, digest_identifier, render_markdown, source_attribution
 
 log = structlog.get_logger(__name__)
 ASSETS = Path(__file__).with_name("reader")
@@ -150,6 +150,7 @@ def article_slide(article: Article, language: str) -> str:
         f'<h1 id="title-{int(story.id)}" tabindex="-1">{escape(story.title)}</h1>'
         f'<div class="story-meta">{external_links(story)}'
         f'<span class="byline">Submitted by {escape(story.author)}</span></div>'
+        f"{source_attribution(article)}"
         '<div class="story-actions reader-only">'
         '<button type="button" data-action="bookmark" aria-pressed="false">Bookmark</button>'
         '<button type="button" data-action="share">Share</button></div>'

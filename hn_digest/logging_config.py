@@ -99,6 +99,8 @@ def _display(key: str, value: object) -> str:
         return "not reported"
     if isinstance(value, bool):
         return "yes" if value else "no"
+    if key in {"hn_id", "story_id"}:
+        return _one_line(value)
     if key == "mode":
         return {
             "scraping_preview": "source preview (no AI/email)",

@@ -98,6 +98,7 @@ jobs:
                   labels = {'mode': 'Mode', 'status': 'Result', 'output_format': 'Format',
                             'output_file': 'Digest file', 'requested': 'Requested stories',
                             'fetched': 'Fetched stories', 'extracted': 'Readable sources',
+                            'source_recoveries': 'Sources recovered through fallbacks',
                             'summarized': 'Generated summaries', 'email_sent': 'SMTP accepted email',
                             'duration_seconds': 'Elapsed seconds',
                             'quality_warnings': 'Summaries needing editorial review'}

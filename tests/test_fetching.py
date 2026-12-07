@@ -119,6 +119,21 @@ def test_pdf_is_extracted_with_page_limit(monkeypatch):
     assert "SECOND PAGE" not in text
 
 
+def test_invalid_pdf_preserves_parser_diagnostics(monkeypatch):
+    monkeypatch.setattr(
+        fetching,
+        "download",
+        lambda *args, **kwargs: (
+            b"%PDF-1.0\nCorrupt payload",
+            "application/pdf",
+            "https://example.org",
+        ),
+    )
+    with pytest.raises(FetchError, match="PdfReadError|PdfStreamError") as error:
+        fetching.fetch_article_text(MagicMock(), Story(1, "Paper", "https://example.org"), Config())
+    assert error.value.code == "parse_error"
+
+
 def test_top_stories_replace_deleted_items_and_include_self_posts(monkeypatch):
     items = {
         "topstories.json": [1, 2, 3, 4],
@@ -243,6 +258,138 @@ def test_script_shell_failure_records_extraction_diagnostics(monkeypatch):
     assert error.value.code == "possible_javascript_shell"
     assert diagnostics["readable_characters"] == 0
     assert diagnostics["external_or_module_scripts"] == 1
+
+
+def test_extraction_recovers_documentation_from_interactive_page_sidebar():
+    html = (
+        '<script src="/app.js"></script><main><canvas></canvas><aside>'
+        f"<details><summary>About the simulation</summary><p>{ARTICLE}</p>"
+        "<p hidden>HIDDEN</p><nav><p>MENU</p></nav></details>"
+        f"<details><summary>Privacy notice</summary><p>{ARTICLE * 2} TRACKING</p></details>"
+        "</aside></main>"
+    )
+    diagnostics = {}
+    text = fetching.extract_html(html, "https://example.org", diagnostics=diagnostics)
+    assert text == ARTICLE.strip()
+    assert diagnostics["method"] == "Publisher documentation panel"
+
+
+@pytest.mark.parametrize("original_status", [200, 567])
+def test_tencent_alternate_requires_the_publisher_readme(monkeypatch, original_status):
+    source = "https://hy.tencent.ai/research/hymath?langVersion=en"
+    fallback = fetching.PUBLISHER_ALTERNATES[("hy.tencent.ai", "/research/hymath")]
+    response = requests.Response()
+    response.status_code = 567
+    response.url = source
+    original = (
+        requests.HTTPError("opaque upstream text", response=response)
+        if original_status == 567
+        else (b'<script src="/app.js"></script>', "text/html", source)
+    )
+    download = MagicMock(
+        side_effect=[
+            original,
+            (
+                f'<article class="markdown-body"><p>{ARTICLE}</p></article>'.encode(),
+                "text/html",
+                fallback,
+            ),
+        ]
+    )
+    monkeypatch.setattr(fetching, "download", download)
+    diagnostics = {}
+    assert (
+        fetching.fetch_article_text(
+            MagicMock(), Story(1, "HYM140", source), Config(), diagnostics=diagnostics
+        )
+        == ARTICLE.strip()
+    )
+    assert diagnostics["content_url"] == fallback
+    assert diagnostics["original_failure"] == (
+        "http_567" if original_status == 567 else "possible_javascript_shell"
+    )
+    assert [call.args[1] for call in download.call_args_list] == [source, fallback]
+
+
+def test_tencent_alternate_does_not_replace_original_with_github_navigation(monkeypatch):
+    url = "https://hy.tencent.ai/research/hymath"
+    fallback = fetching.PUBLISHER_ALTERNATES[("hy.tencent.ai", "/research/hymath")]
+    monkeypatch.setattr(
+        fetching,
+        "download",
+        MagicMock(
+            side_effect=[
+                FetchError("Timeout", code="download_timeout"),
+                (f"<body>{ARTICLE}</body>".encode(), "text/html", fallback),
+            ]
+        ),
+    )
+    diagnostics = {}
+    with pytest.raises(FetchError, match="Timeout"):
+        fetching.fetch_article_text(
+            MagicMock(), Story(1, "HYM140", url), Config(), diagnostics=diagnostics
+        )
+    assert diagnostics["alternate_result"] == "expected_readme_unavailable"
+
+
+@pytest.mark.parametrize("text", [ARTICLE, "A one-line teaser."])
+def test_linked_story_uses_only_substantial_submission_text(monkeypatch, text):
+    download = MagicMock(side_effect=FetchError("HTTP 403", code="access_forbidden"))
+    monkeypatch.setattr(fetching, "download", download)
+    story = Story(42, "Demo", "https://example.org/demo", text=f"<p>{text}</p>")
+    diagnostics = {}
+    if text == ARTICLE:
+        assert (
+            fetching.fetch_article_text(MagicMock(), story, Config(), diagnostics=diagnostics)
+            == ARTICLE.strip()
+        )
+        assert diagnostics["content_url"] == story.discussion_url
+        assert diagnostics["original_failure"] == "access_forbidden"
+    else:
+        with pytest.raises(FetchError, match="HTTP 403"):
+            fetching.fetch_article_text(MagicMock(), story, Config(), diagnostics=diagnostics)
+    download.assert_called_once()
+
+
+@pytest.mark.parametrize(("max_retries", "previous_retries"), [(0, 0), (1, 0), (2, 1)])
+def test_interrupted_download_restarts_only_once_with_retry_budget(
+    monkeypatch, max_retries, previous_retries
+):
+    def broken_body(*args, **kwargs):
+        yield b"partial body"
+        raise requests.exceptions.ChunkedEncodingError("upstream detail")
+
+    url = "https://example.org/article"
+    responses = []
+    for chunks in (broken_body(), [ARTICLE.encode()]):
+        response = MagicMock(url=url, status_code=200, history=[])
+        response.headers = {"Content-Type": "text/plain"}
+        response.raw.retries.history = [None] * previous_retries
+        response.iter_content.return_value = chunks
+        response.__enter__.return_value = response
+        responses.append(response)
+    session = MagicMock()
+    session.get.side_effect = responses
+    diagnostics = {}
+    monkeypatch.setattr(fetching.time, "sleep", MagicMock())
+    if max_retries and not previous_retries:
+        assert (
+            fetching.download(
+                session, url, Config(max_retries=max_retries), diagnostics=diagnostics
+            )[0]
+            == ARTICLE.encode()
+        )
+        assert len(diagnostics["downloads"]) == 2
+    else:
+        with pytest.raises(FetchError, match="body was interrupted"):
+            fetching.download(
+                session, url, Config(max_retries=max_retries), diagnostics=diagnostics
+            )
+        assert len(diagnostics["downloads"]) == 1
+    first = diagnostics["downloads"][0]
+    assert first["error"] == "interrupted_download"
+    assert first["size_bytes"] == len(b"partial body")
+    assert "upstream detail" not in json.dumps(diagnostics)
 
 
 def test_legacy_blogger_link_uses_publisher_https_url(monkeypatch):

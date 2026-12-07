@@ -19,7 +19,7 @@ from bs4 import BeautifulSoup
 from ebooklib import epub
 
 from hn_digest.config import Config
-from hn_digest.fetching import Story
+from hn_digest.fetching import Story, http_url
 
 log = structlog.get_logger(__name__)
 EPUB_STYLES = b"""p { margin: 0 0 0.8em; }
@@ -33,6 +33,18 @@ class Article:
     story: Story
     text: str
     status: str
+    content_url: str = ""
+    source_note: str = ""
+
+
+def source_attribution(article: Article) -> str:
+    if not article.source_note or not http_url(article.content_url):
+        return ""
+    return (
+        '<p class="source-attribution" lang="en">Content based on '
+        f'<a href="{escape(article.content_url, quote=True)}" target="_blank" '
+        f'rel="noopener noreferrer">{escape(article.source_note)}</a>.</p>'
+    )
 
 
 def digest_identifier(now: dt.datetime) -> str:
@@ -186,7 +198,8 @@ def create_epub(
             f"<h2>{escape(story.title)}</h2>"
             f'<p><a href="{escape(story.url, quote=True)}">Original source</a> | '
             f'<a href="{escape(story.discussion_url, quote=True)}">HN discussion</a></p>'
-            f"<p>Submitted by {escape(story.author)}</p><hr/>{body}"
+            f"<p>Submitted by {escape(story.author)}</p>"
+            f"{source_attribution(article)}<hr/>{body}"
         )
         book.add_item(chapter)
         chapters.append(chapter)
