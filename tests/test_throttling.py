@@ -232,6 +232,22 @@ def test_authentication_failure_is_not_retried(sdk, clock, monkeypatch):
     assert not clock.sleeps
 
 
+def test_payment_required_reports_gemini_billing_and_never_retries(sdk, clock, monkeypatch):
+    completion = MagicMock(
+        side_effect=sdk.PaymentRequiredError("private provider body", "test", "gemini")
+    )
+    monkeypatch.setattr(sdk, "completion", completion)
+    with pytest.raises(llm.ProviderAccountError, match="HTTP 402.*Google AI Studio") as failure:
+        llm.summarize_article(
+            "Source", "Title", "https://example.org", Config(llm_model="gemini/test")
+        )
+    assert failure.value.code == "payment_required"
+    assert failure.value.http_status == 402
+    assert "private provider body" not in str(failure.value)
+    completion.assert_called_once()
+    assert not clock.sleeps
+
+
 def test_transient_failure_retries_through_the_same_limiter(sdk, clock, monkeypatch):
     completion = MagicMock(
         side_effect=[

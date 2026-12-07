@@ -141,7 +141,12 @@ def article_slide(article: Article, language: str) -> str:
     else:
         tags, lang = [], ""
         excerpts = "".join(f"<p>{escape(p)}</p>" for p in article.text.split("\n\n"))
-        content = f'<div class="panel prose"><h2>Source excerpt</h2>{excerpts}</div>'
+        label = (
+            "Source excerpt · AI unavailable"
+            if article.status == "fallback_excerpt"
+            else "Source excerpt"
+        )
+        content = f'<div class="panel prose"><h2>{label}</h2>{excerpts}</div>'
     chips = "".join(f"<li>{escape(tag)}</li>" for tag in tags)
     return (
         f'<article class="slide" data-id="{int(story.id)}" data-topic="{topic_for(tags)}" '
@@ -194,13 +199,18 @@ def create_html(
     script = (ASSETS / "reader.js").read_text(encoding="utf-8")
     script_hash = base64.b64encode(hashlib.sha256(script.encode("utf-8")).digest()).decode("ascii")
     template = Template((ASSETS / "index.html").read_text(encoding="utf-8"))
+    edition_note = ""
+    if preview:
+        edition_note = '<span class="edition-note">Source preview</span>'
+    elif any(a.status == "fallback_excerpt" for a in articles):
+        edition_note = '<span class="edition-note">AI unavailable · includes source excerpts</span>'
     document = template.substitute(
         digest_id=identifier,
         date=now.date().isoformat(),
         styles=(ASSETS / "reader.css").read_text(encoding="utf-8"),
         script=script,
         script_hash=script_hash,
-        preview='<span class="edition-note">Source preview</span>' if preview else "",
+        preview=edition_note,
         slides="\n".join(slides),
     )
     output_dir.mkdir(parents=True, exist_ok=True)

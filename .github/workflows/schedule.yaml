@@ -99,6 +99,7 @@ jobs:
                             'output_file': 'Digest file', 'requested': 'Requested stories',
                             'fetched': 'Fetched stories', 'extracted': 'Readable sources',
                             'source_recoveries': 'Sources recovered through fallbacks',
+                            'fallback_excerpts': 'Source excerpts after AI stopped',
                             'summarized': 'Generated summaries', 'email_sent': 'SMTP accepted email',
                             'duration_seconds': 'Elapsed seconds',
                             'quality_warnings': 'Summaries needing editorial review'}

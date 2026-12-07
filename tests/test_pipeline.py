@@ -191,6 +191,43 @@ def test_bad_model_stops_after_first_attempt(monkeypatch, tmp_path, sources):
     assert read_report(tmp_path)["failure_type"] == "ModelError"
 
 
+@pytest.mark.parametrize(("output_format", "fail_first"), [("html", True), ("epub", False)])
+def test_billing_failure_keeps_scraping_and_saves_digest_without_email(
+    monkeypatch, tmp_path, sources, output_format, fail_first
+):
+    sources.append(Story(3, "Last story", "https://example.org/3"))
+    failure = pipeline.ProviderAccountError(
+        "Provider returned HTTP 402 (Payment Required).",
+        code="payment_required",
+        http_status=402,
+    )
+    ai = MagicMock(side_effect=[failure] if fail_first else ["Completed summary.", failure])
+    email = MagicMock()
+    monkeypatch.setattr(pipeline, "summarize_article", ai)
+    monkeypatch.setattr(pipeline, "send_email", email)
+    with pytest.raises(pipeline.ProviderAccountError):
+        pipeline.run_digest(
+            Config(output_format=output_format), tmp_path, dry_run=False, no_llm=False
+        )
+    assert ai.call_count == (1 if fail_first else 2)
+    email.assert_not_called()
+    report = read_report(tmp_path)
+    assert report["status"] == "failed"
+    assert report["failure_stage"] == "summary"
+    assert report["provider_failure"]["http_status"] == 402
+    assert report["extracted"] == 3
+    assert report["summarized"] == (0 if fail_first else 1)
+    assert report["fallback_excerpts"] == (3 if fail_first else 2)
+    assert report["stories"][-1]["status"] == "fallback_excerpt"
+    path = tmp_path / report["output_file"]
+    if output_format == "epub":
+        with zipfile.ZipFile(path) as book:
+            assert b"Completed summary." in book.read("EPUB/story_0.xhtml")
+            assert b"Source excerpt (AI unavailable)" in book.read("EPUB/story_2.xhtml")
+    else:
+        assert "Source excerpt · AI unavailable" in path.read_text(encoding="utf-8")
+
+
 def test_cli_failure_returns_nonzero(monkeypatch, tmp_path):
     monkeypatch.setenv("LLM_MODEL", "test")
     monkeypatch.setattr("hn_digest.cli.run_digest", MagicMock(side_effect=RuntimeError("failure")))

@@ -26,6 +26,15 @@ class ModelError(RuntimeError):
     """A provider/model configuration failure that should stop the run."""
 
 
+class ProviderAccountError(ModelError):
+    """Billing or quota prevents further summaries for this run."""
+
+    def __init__(self, message: str, *, code: str, http_status: int):
+        super().__init__(message)
+        self.code = code
+        self.http_status = http_status
+
+
 class EmptyResponseError(SummaryError):
     """An empty or malformed provider reply that can succeed on a later attempt."""
 
@@ -120,12 +129,14 @@ def summarize_article(
     text: str, title: str, url: str, config: Config, limiter: RateLimiter | None = None
 ) -> str:
     os.environ.setdefault("LITELLM_LOCAL_MODEL_COST_MAP", "True")
+    import litellm
     from litellm import (
         APIConnectionError,
         AuthenticationError,
         BadRequestError,
         InternalServerError,
         NotFoundError,
+        PaymentRequiredError,
         PermissionDeniedError,
         RateLimitError,
         ServiceUnavailableError,
@@ -133,6 +144,7 @@ def summarize_article(
         completion,
     )
 
+    litellm.suppress_debug_info = True
     limiter = limiter or RateLimiter(config)
     messages, reserved = prepare_request(text, title, url, config)
     for attempt in range(config.max_retries + 1):
@@ -186,7 +198,6 @@ def summarize_article(
                 if counts["reported_tokens"] is not None
                 else "token usage not reported by provider",
             )
-            choices = getattr(response, "choices", None)
             if not choices:
                 raise EmptyResponseError("Provider returned no summary choices")
             if finish_reason == "length":
@@ -200,6 +211,18 @@ def summarize_article(
             if finish_reason is None:
                 raise EmptyResponseError("Provider returned a summary without a completion status")
             return result.strip()
+        except PaymentRequiredError as exc:
+            action = (
+                "Check the billing status, usage tier, and Prepay balance of the "
+                "Google AI Studio project that owns GEMINI_API_KEY"
+                if config.llm_model.startswith("gemini/")
+                else "Check the billing status, usage tier, and available credits for the API project"
+            )
+            raise ProviderAccountError(
+                f"Provider returned HTTP 402 (Payment Required). {action}.",
+                code="payment_required",
+                http_status=402,
+            ) from exc
         except (AuthenticationError, BadRequestError, NotFoundError, PermissionDeniedError) as exc:
             log.error(
                 "Provider rejected the request",
@@ -213,7 +236,11 @@ def summarize_article(
         except RateLimitError as exc:
             limiter.rate_limits_seen += 1
             if permanent_quota_error(exc):
-                raise ModelError("Provider daily quota or billing budget exhausted") from exc
+                raise ProviderAccountError(
+                    "Provider daily quota or billing budget exhausted. Check the API project's usage and billing.",
+                    code="quota_or_billing_exhausted",
+                    http_status=429,
+                ) from exc
             delay = retry_delay(exc, attempt)
             try:
                 limiter.defer(delay)

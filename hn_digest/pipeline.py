@@ -13,7 +13,7 @@ import structlog
 from hn_digest.config import DEFAULT_SYSTEM_PROMPT, Config
 from hn_digest.fetching import FetchError, fetch_article_text, get_top_stories, make_session
 from hn_digest.html_reader import create_html
-from hn_digest.llm import ModelError, SummaryError, summarize_article
+from hn_digest.llm import ModelError, ProviderAccountError, SummaryError, summarize_article
 from hn_digest.logging_config import safe_url
 from hn_digest.publishing import Article, create_epub, send_email, summary_body_word_count
 from hn_digest.throttling import RateLimiter
@@ -63,6 +63,7 @@ def run_digest(config: Config, output_dir: Path, *, dry_run: bool, no_llm: bool)
         "fetched": 0,
         "extracted": 0,
         "summarized": 0,
+        "fallback_excerpts": 0,
         "email_sent": False,
         "status": "failed",
         "errors": [],
@@ -99,6 +100,7 @@ def run_digest(config: Config, output_dir: Path, *, dry_run: bool, no_llm: bool)
             prompt_characters=len(config.llm_system_prompt),
         )
     limiter = None if no_llm else RateLimiter(config)
+    provider_failure = None
     stage = "hn_api"
     try:
         articles = []
@@ -206,6 +208,11 @@ def run_digest(config: Config, output_dir: Path, *, dry_run: bool, no_llm: bool)
                         item["status"] = "excerpt"
                         articles.append(Article(story, text, "excerpt", **attribution))
                         continue
+                    if provider_failure is not None:
+                        item["status"] = "fallback_excerpt"
+                        report["fallback_excerpts"] += 1
+                        articles.append(Article(story, text, "fallback_excerpt", **attribution))
+                        continue
                     stage = "summary"
                     summary_started = time.monotonic()
                     try:
@@ -239,6 +246,35 @@ def run_digest(config: Config, output_dir: Path, *, dry_run: bool, no_llm: bool)
                             reason=reason,
                         )
                         articles.append(Article(story, "", "unavailable"))
+                        continue
+                    except ProviderAccountError as exc:
+                        provider_failure = exc
+                        report["provider_failure"] = {
+                            "model": config.llm_model,
+                            "http_status": exc.http_status,
+                            "reason_code": exc.code,
+                            "reason": str(exc),
+                        }
+                        item.update(
+                            status="fallback_excerpt",
+                            reason=str(exc),
+                            summary_seconds=round(time.monotonic() - summary_started, 2),
+                        )
+                        report["errors"].append(
+                            {
+                                "story_id": story.id,
+                                "stage": "summary",
+                                "error_type": type(exc).__name__,
+                                **report["provider_failure"],
+                            }
+                        )
+                        report["fallback_excerpts"] += 1
+                        articles.append(Article(story, text, "fallback_excerpt", **attribution))
+                        log.error(
+                            "AI summaries stopped; collecting remaining sources for a downloadable digest",
+                            stage="LLM",
+                            **report["provider_failure"],
+                        )
                         continue
                     except ModelError as exc:
                         item.update(
@@ -282,7 +318,7 @@ def run_digest(config: Config, output_dir: Path, *, dry_run: bool, no_llm: bool)
                     )
                     log.debug("Summary text preview", stage="LLM", preview=summary[:600])
                     articles.append(Article(story, summary, "summary", **attribution))
-        usable = report["extracted"] if no_llm else report["summarized"]
+        usable = report["extracted"] if no_llm or provider_failure else report["summarized"]
         if not usable and (config.output_format == "epub" or not articles):
             raise FetchError("No usable stories: check the source and provider errors")
         stage = config.output_format
@@ -291,6 +327,15 @@ def run_digest(config: Config, output_dir: Path, *, dry_run: bool, no_llm: bool)
         report["output_file"] = path.name
         if stage == "epub":
             report["epub"] = path.name
+        if provider_failure is not None:
+            stage = "summary"
+            log.info(
+                "Digest with source excerpts saved; email skipped",
+                stage="Run",
+                path=str(path),
+                fallback_excerpts=report["fallback_excerpts"],
+            )
+            raise provider_failure
         if not usable:
             stage = "scrape" if no_llm or not report["extracted"] else "summary"
             raise FetchError("No usable stories: check the source and provider errors")
@@ -341,7 +386,8 @@ def run_digest(config: Config, output_dir: Path, *, dry_run: bool, no_llm: bool)
             Counter(
                 method
                 for item in report["stories"]
-                if item["status"] in {"summary", "excerpt", "summary_unavailable"}
+                if item["status"]
+                in {"summary", "excerpt", "fallback_excerpt", "summary_unavailable"}
                 and (method := item.get("source", {}).get("method"))
             )
         )
@@ -379,10 +425,13 @@ def run_digest(config: Config, output_dir: Path, *, dry_run: bool, no_llm: bool)
             "fetched": report["fetched"],
             "extracted": report["extracted"],
             "summarized": report["summarized"],
+            "fallback_excerpts": report["fallback_excerpts"],
             "failed_sources": sum(error["stage"] == "scrape" for error in report["errors"]),
             "source_recoveries": report["source_recoveries"],
             "failed_summaries": sum(
-                item["status"] == "summary_unavailable" for item in report["stories"]
+                item["status"] == "summary_unavailable"
+                or (item["status"] == "fallback_excerpt" and "summary_seconds" in item)
+                for item in report["stories"]
             ),
             "quality_warnings": report["quality_warnings"],
             "duration_seconds": report["duration_seconds"],

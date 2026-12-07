@@ -162,14 +162,17 @@ def create_epub(
     book.add_item(stylesheet)
     intro = epub.EpubHtml(title="Daily Digest", file_name="intro.xhtml", lang=config.language_code)
     intro.add_item(stylesheet)
+    edition_note = ""
+    if preview:
+        edition_note = (
+            "<p>Scraping preview: source excerpts without AI summaries or translation.</p>"
+        )
+    elif any(a.status == "fallback_excerpt" for a in articles):
+        edition_note = "<p>AI unavailable. The digest includes source excerpts.</p>"
     intro.content = (
         f"<h1>Hacker News Daily Digest</h1><p>{edition}</p>"
         f"<p>Language: {escape(config.target_language)}</p><p>Stories: {len(articles)}</p>"
-        + (
-            "<p>Scraping preview: source excerpts without AI summaries or translation.</p>"
-            if preview
-            else ""
-        )
+        + edition_note
     )
     book.add_item(intro)
     chapters = [intro]
@@ -187,7 +190,11 @@ def create_epub(
         if article.status == "summary":
             body = render_markdown(article.text)
         else:
-            label = "Source excerpt (not an AI summary)"
+            label = (
+                "Source excerpt (AI unavailable)"
+                if article.status == "fallback_excerpt"
+                else "Source excerpt (not an AI summary)"
+            )
             paragraphs = "".join(f"<p>{escape(p)}</p>" for p in article.text.split("\n\n"))
             body = f"<p><em>{label}</em></p>{paragraphs}"
         chapter = epub.EpubHtml(

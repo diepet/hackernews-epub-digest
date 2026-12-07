@@ -242,7 +242,7 @@ Requests proceed immediately while both local budgets have room. The token reser
 
 Reported usage is recorded when available. Reservations can increase when actual usage exceeds the estimate, but remain reserved for the full window when a reply is shorter. A large output allowance can therefore cause more waiting. Source text is shortened if a single request would exceed the configured TPM budget.
 
-On provider throttling, the app honors supported retry hints or uses a 60-second, then 120-second fallback cooldown, within the retry and wait bounds. Recognized daily-quota or billing exhaustion stops the run. There is **no local requests-per-day setting or cross-run quota tracking**: manual tests, retries, other applications, and scheduled editions all share your provider's quota.
+On provider throttling, the app honors supported retry hints or uses a 60-second, then 120-second fallback cooldown, within the retry and wait bounds. A recognized daily quota or billing failure stops further AI calls and saves a digest with source excerpts. There is **no local requests-per-day setting or cross-run quota tracking**: manual tests, retries, other applications, and scheduled editions all share your provider's quota.
 
 Transient model failures and empty or malformed replies also receive bounded retries through the same limiter. Each attempt consumes the request budget. Blocked replies and replies cut off at the output ceiling are reported as unavailable rather than retried unchanged.
 
@@ -352,7 +352,8 @@ Local digest editions accumulate; `run-report.json` is replaced on each run. Use
 | A provider/model configuration error stops the run | Check `LLM_MODEL`, the matching provider key, model access, and account quota. |
 | Frequent throttling or long waits | Match RPM/TPM settings to your account. Inspect reserved versus reported tokens and consider a smaller source or output allowance. |
 | An article returns HTTP 429 | The source website is rate limiting downloads, independently of the AI provider. Retries wait before repeating the request and honor HTTP cooldowns up to 30 seconds; longer cooldowns cause the source to be skipped instead of retried early. The final reason retains HTTP 429 when attempts are exhausted. |
-| Daily quota or billing budget is exhausted | Check your provider account; RPM/TPM throttling cannot create more daily quota. |
+| The provider returns HTTP 402 Payment Required | Check the billing status and usage tier for the project that owns the API key. For Gemini, verify the project and any Prepay balance in [Google AI Studio Billing](https://aistudio.google.com/billing). |
+| Daily quota or billing budget is exhausted | Check your provider's usage and billing. Each run stops making AI requests once it detects an account limit. |
 | A summary reaches its output limit | Increase `LLM_MAX_OUTPUT_TOKENS` within the model's supported limit; request concise summaries in the prompt. |
 | A story appears in Other Articles | Use its original article or HN discussion link; check the run report for the failure reason. Paywalls, access challenges, browser-only content, and scanned PDFs may be unreadable. |
 | Summaries still use the old style | Replace or remove your configured `LLM_SYSTEM_PROMPT`; it overrides the current built-in prompt. |
@@ -376,7 +377,8 @@ If a response is interrupted while its body is being read, the scraper can resta
 | Some sources are unreadable | A partial digest can be produced; this alone does not fail the process. |
 | Some AI summaries fail after retries | Available summaries can still be delivered, but the process exits with an error. |
 | No usable stories | The run fails without sending email. If stories were fetched, HTML keeps their links in **Other Articles**. |
-| A fatal model/quota error or digest creation failure | The run fails. |
+| The provider requires payment or reports exhausted daily quota or billing budget | AI calls stop. The run saves a digest with any completed summaries and labeled source excerpts, skips email, and reports a failure. |
+| A fatal model configuration error or digest creation failure | The run fails. |
 | SMTP delivery fails | The run fails; the generated file is retained. |
 
 Inspect the failed stage in the logs and the report when one was generated. In Actions, also check the summary and artifact, even if the run is red.

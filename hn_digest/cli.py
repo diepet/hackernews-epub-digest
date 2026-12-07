@@ -7,7 +7,7 @@ from pathlib import Path
 import structlog
 
 from hn_digest.config import Config
-from hn_digest.llm import ModelError
+from hn_digest.llm import ModelError, ProviderAccountError
 from hn_digest.logging_config import configure_logging
 from hn_digest.pipeline import run_digest
 
@@ -42,6 +42,9 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     try:
         return run_digest(config, args.output_dir, dry_run=args.dry_run, no_llm=args.no_llm)
+    except ProviderAccountError:
+        # The pipeline logs the provider details and the saved artifact path.
+        return 1
     except ModelError as exc:
         log.error("LLM configuration or quota failure", stage="LLM", reason=str(exc))
         return 1
